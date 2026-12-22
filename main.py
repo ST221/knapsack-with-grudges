@@ -130,6 +130,57 @@ def thin(states, p):
     return out
 
 
+def dive(cap, w, v, near, order, steps):
+    """Depth first, taking before leaving, under a fractional fill; None after `steps` steps."""
+    row = [(w[i], v[i], 1 << i, near[i]) for i in order]
+    n = len(row)
+    best = 0
+    # ratios are ordered as floats: where those can tie wrongly, the bound gets one more
+    spare = max(v) * max(w) >> 52 > 0
+    stack = [(0, cap, 0, 0)]
+    while stack:
+        i, room, got, ban = stack.pop()
+        # take items in order while they fit, leaving a branch behind at each
+        steps -= 1
+        if steps < 0:
+            return None
+        while 1:
+            c = room
+            s = got
+            first = -1
+            for j in range(i, n):
+                a, g, b, t = row[j]
+                if not ban & b:
+                    if a <= c:
+                        c -= a
+                        s += g
+                        if first < 0:
+                            first = j
+                    else:
+                        s += g * c // a
+                        break
+            if s + spare <= best:
+                break
+            if first < 0:
+                # the next open item does not fit: step over it
+                i = j + 1
+                if got > best:
+                    best = got
+                if i >= n:
+                    break
+                continue
+            a, g, b, t = row[first]
+            i = first + 1
+            stack.append((i, room, got, ban))
+            room -= a
+            got += g
+            ban |= t
+            if got > best:
+                best = got
+            steps -= 1
+    return best
+
+
 def answer(cap, w, v, pairs):
     n = len(w)
     if pairs:
@@ -168,6 +219,7 @@ def answer(cap, w, v, pairs):
         groups = []
         free = []
         seen = 0
+        big = 20
         for i in order:
             if not near[i]:
                 free.append(i)
@@ -183,6 +235,11 @@ def answer(cap, w, v, pairs):
                     new = (new | near[j]) & ~part
                 seen |= part
                 groups.append(line_up(items, near))
+                if len(items) > big:
+                    big = 999
+                    s = dive(cap, w, v, near, order, 4000)
+                    if s is not None:
+                        return s
     else:
         free = sorted([i for i in range(n) if w[i] <= cap], key=lambda i: -v[i] / w[i])
         room = cap
