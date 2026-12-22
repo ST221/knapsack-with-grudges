@@ -16,8 +16,8 @@ def turns(cap, w, v, pairs, fuel):
         trip[0] = max(trip[0], fuel[1])
         if dive(trip, steps):
             return trip[0]
-        steps *= 16
-        size += size >> 1
+        steps *= 8
+        size *= 3
         fuel = [size, trip[0], False]
         try:
             return by_lists(cap, w, v, pairs, 0, fuel)
