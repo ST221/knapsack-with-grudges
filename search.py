@@ -1,4 +1,40 @@
-# Depth-first search with a fractional bound, for instances whose lists grow too long.
+# What few instances need: a depth-first search with a fractional bound, for lists that grow too long,
+# and the split at an item tied to many others. Runs in the namespace of main.py.
+
+
+def turns(cap, w, v, pairs, fuel):
+    """The lists take too long: the depth-first search and the lists take turns, each longer than the last."""
+    size = 20000
+    steps = 100
+    near = [0] * len(w)
+    for a, b in pairs:
+        near[a] |= 1 << b
+        near[b] |= 1 << a
+    trip = start(cap, w, v, near, sorted([i for i in range(len(w)) if w[i] <= cap], key=lambda i: -v[i] / w[i]))
+    while 1:
+        trip[0] = max(trip[0], fuel[1])
+        if dive(trip, steps):
+            return trip[0]
+        steps *= 16
+        size += size >> 1
+        fuel = [size, trip[0], False]
+        try:
+            return by_lists(cap, w, v, pairs, 0, fuel)
+        except OverflowError:
+            pass
+
+
+def hub(cap, w, v, pairs, plus, fuel, t, i):
+    """Item i is tied to many others, t: answer without it, and with it but none of those."""
+    rest = [(a, b) for a, b in pairs if a != i and b != i]
+    keep = [j for j in range(len(w)) if j != i and not t >> j & 1]
+    place = {j: k for k, j in enumerate(keep)}
+    taken = v[i] + by_lists(cap - w[i], [w[j] for j in keep], [v[j] for j in keep],
+                            [(place[a], place[b]) for a, b in rest if a in place and b in place], plus + v[i], fuel)
+    fuel[1] = max(fuel[1], plus + taken)
+    w = w[:]
+    w[i] = cap + 1
+    return max(taken, by_lists(cap, w, v, rest, plus, fuel))
 
 
 def start(cap, w, v, near, order):

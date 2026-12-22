@@ -1,5 +1,5 @@
 # Exact 0/1 knapsack with item conflicts, many instances a file.
-# At a price p/q per unit of weight every item has a gain v*q - p*w. Taking all gains above zero (and,
+# At a price p per unit of weight every item has a gain v - p*w. Taking all gains above zero (and,
 # in each group of items tied by conflicts, the best conflict-free set) is the ideal choice; any other
 # choice loses something. The answer is found by listing the choices that lose at most a limit, from
 # both halves of the items, and matching them by weight; the limit grows until the best match is
@@ -132,41 +132,24 @@ def match(base, single, limit, p, room, fuel):
     return best + p * room, whole
 
 
-def search():
-    """The depth-first search is in a file of its own: half the files never need it."""
+def rare(name):
+    """A function of search.py, which is read only when an instance needs it."""
     if not extra:
+        extra['by_lists'] = by_lists
         with open(__file__[:-7] + 'search.py', 'rb', 0) as f:
             exec(compile(f.read(), 'search.py', 'exec'), extra)
-    return extra['start'], extra['dive']
+    return extra[name]
 
 
 extra = {}
 
 
 def answer(cap, w, v, pairs):
-    size = 20000
-    steps = 100
-    trip = None
-    fuel = [size, 0, True]
-    while 1:
-        try:
-            return by_lists(cap, w, v, pairs, 0, fuel)
-        except OverflowError:
-            pass
-        # the lists take too long: turn to the depth-first search for a while
-        if not trip:
-            start, dive = search()
-            near = [0] * len(w)
-            for a, b in pairs:
-                near[a] |= 1 << b
-                near[b] |= 1 << a
-            trip = start(cap, w, v, near, sorted([i for i in range(len(w)) if w[i] <= cap], key=lambda i: -v[i] / w[i]))
-        trip[0] = max(trip[0], fuel[1])
-        if dive(trip, steps):
-            return trip[0]
-        steps *= 16
-        size += size >> 1
-        fuel = [size, trip[0], False]
+    fuel = [20000, 0, True]
+    try:
+        return by_lists(cap, w, v, pairs, 0, fuel)
+    except OverflowError:
+        return rare('turns')(cap, w, v, pairs, fuel)
 
 
 def by_lists(cap, w, v, pairs, plus, fuel):
@@ -182,24 +165,20 @@ def by_lists(cap, w, v, pairs, plus, fuel):
             if w[a] <= cap and w[b] <= cap:
                 near[a] |= 1 << b
                 near[b] |= 1 << a
-        # an item in over 12 pairs needs over 12 pairs
-        ties = [x.bit_count() for x in near] if len(pairs) > 12 else [0]
+        # an item in over 16 pairs needs over 16 pairs
+        ties = [x.bit_count() for x in near] if len(pairs) > 16 else [0]
         top = max(ties)
-        if top > 12:
-            if fuel[2] and top < n - 1:
-                raise OverflowError
-            # an item tied to many others: answer without it, and with it but none of those
+        if top > 16:
             i = ties.index(top)
-            t = near[i]
-            rest = [(a, b) for a, b in pairs if a != i and b != i]
-            keep = [j for j in range(n) if j != i and not t >> j & 1]
-            place = {j: k for k, j in enumerate(keep)}
-            taken = v[i] + by_lists(cap - w[i], [w[j] for j in keep], [v[j] for j in keep],
-                                    [(place[a], place[b]) for a, b in rest if a in place and b in place], plus + v[i], fuel)
-            fuel[1] = max(fuel[1], plus + taken)
+            if top < n - 1:
+                if fuel[2]:
+                    raise OverflowError
+                return rare('hub')(cap, w, v, pairs, plus, fuel, near[i], i)
+            # tied to every other item: alone, or not at all
+            fuel[1] = max(fuel[1], plus + v[i])
             w = w[:]
             w[i] = cap + 1
-            return max(taken, by_lists(cap, w, v, rest, plus, fuel))
+            return max(v[i], by_lists(cap, w, v, pairs, plus, fuel))
     order = sorted([i for i in range(n) if w[i] <= cap], key=ratio.__getitem__, reverse=True)
     room = cap
     ban = 0
@@ -234,7 +213,7 @@ def by_lists(cap, w, v, pairs, plus, fuel):
                 if len(items) > 30 and fuel[2] or fuel[0] < 0:
                     raise OverflowError
                 if len(items) > 30:
-                    items = extra['line_up'](items, near)  # the search has run before: its file is there
+                    items = rare('line_up')(items, near)
                 groups.append(items)
     gain = [b - p * a for a, b in zip(w, v)]
     room = cap

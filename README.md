@@ -16,7 +16,7 @@ An exact solver for many 0/1 knapsack instances in which some pairs of items ref
 - **Conflicts stay local.** Items tied by conflicts form small groups. Each group lists its conflict-free sets that lose little, so the rest of the search never sees a conflict. An item tied to many others is settled first, once taken and once left out.
 - **Few losses, two halves.** The choices that lose at most a limit are listed in two halves and matched by weight. If the best match loses no more than the limit, nothing outside the lists can beat it; otherwise the limit grows. The lists work on a budget. When it runs out, a depth-first search with a fractional bound takes a turn, and the two alternate until one of them proves the answer.
 
-`main.py` holds the lists. `search.py` holds the depth-first search and is read only when an instance needs it.
+`main.py` holds the lists. `search.py` holds the depth-first search and the split at an item tied to many others, and is read only when an instance needs it.
 
 All arithmetic is on exact integers.
 
