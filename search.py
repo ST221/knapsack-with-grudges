@@ -1,5 +1,6 @@
-# What few instances need: a depth-first search with a fractional bound, for lists that grow too long,
-# and the split at an item tied to many others. Runs in the namespace of main.py.
+# What few instances need: a depth-first search with a fractional bound, for lists that grow too long;
+# the split at an item tied to many others; and the listing of large groups. Runs in the namespace
+# of main.py.
 
 
 def turns(cap, w, v, pairs, fuel):
@@ -84,6 +85,64 @@ def dive(trip, steps):
                 best = got
     trip[0] = best
     return not stack
+
+
+def tied(items, w, gain, near, p, fuel):
+    """A large group of items tied by conflicts: its largest gain, and a function listing its sets."""
+    items = line_up(items, near)
+    items.reverse()  # the sets are listed from the last item down
+    ties = [sum([1 << k for k, j in enumerate(items) if near[i] >> j & 1]) for i in items]
+    w = [w[i] for i in items]
+    gain = [gain[i] for i in items]
+    memo = {0: 0}
+    lists = {0: (1e99, [(0, 0)])}
+    good = sum([1 << i for i, g in enumerate(gain) if g > 0])
+
+    def ideal(mask):
+        """Largest gain of a conflict-free set inside `mask`, whose items all gain."""
+        if mask in memo:
+            return memo[mask]
+        fuel[0] -= 4
+        if fuel[0] < 0:
+            raise OverflowError
+        i = mask.bit_length() - 1
+        rest = mask ^ 1 << i
+        s = gain[i] + ideal(rest & ~ties[i])
+        if rest & ties[i]:
+            s = max(s, ideal(rest))
+        memo[mask] = s
+        return s
+
+    def options(mask, limit):
+        """Conflict-free sets inside `mask`: (weight, loss) for each losing at most `limit`."""
+        if mask in lists and lists[mask][0] >= limit:
+            return lists[mask][1]
+        i = mask.bit_length() - 1
+        rest = mask ^ 1 << i
+        free = rest & ~ties[i]
+        a = good & rest
+        b = good & free
+        d = gain[i] + (memo[b] if b in memo else ideal(b)) - (memo[a] if a in memo else ideal(a))
+        out = []
+        if d <= limit:
+            out = options(rest, limit - d if d > 0 else limit)
+            if d > 0:
+                t = limit - d
+                out = [(x, d + y) for x, y in out if y <= t]
+        if d >= -limit:
+            s = max(-d, 0)
+            t = limit - s
+            a = w[i]
+            out = out + [(x + a, s + y) for x, y in options(free, t) if y <= t]
+        fuel[0] -= 4 * len(out)
+        if fuel[0] < 0:
+            raise OverflowError
+        if len(out) > 4:
+            out = thin(out, p)
+        lists[mask] = limit, out
+        return out
+
+    return ideal(good), lambda limit: options((1 << len(w)) - 1, limit)
 
 
 def line_up(items, near):

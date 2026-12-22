@@ -3,66 +3,15 @@
 # in each group of items tied by conflicts, the best conflict-free set) is the ideal choice; any other
 # choice loses something. The answer is found by listing the choices that lose at most a limit, from
 # both halves of the items, and matching them by weight; the limit grows until the best match is
-# inside it, which proves it. Lists that grow too long take turns with a depth-first search.
+# inside it, which proves it. An item that loses more than the limit by itself is in none of those
+# choices, so it is left out first, and most conflicts go with it. Lists that grow too long take
+# turns with a depth-first search.
 import os
 from _bisect import bisect_right
 from _operator import truediv
 
 
 # `fuel` goes through all the list work: [work left, best value known, first try].
-
-
-def tied(w, gain, ties, p, fuel):
-    """A group of items tied by conflicts: its largest gain, and a function listing its sets."""
-    memo = {0: 0}
-    lists = {0: (1e99, [(0, 0)])}
-    good = sum([1 << i for i, g in enumerate(gain) if g > 0])
-
-    def ideal(mask):
-        """Largest gain of a conflict-free set inside `mask`, whose items all gain."""
-        if mask in memo:
-            return memo[mask]
-        fuel[0] -= 4
-        if fuel[0] < 0:
-            raise OverflowError
-        i = mask.bit_length() - 1
-        rest = mask ^ 1 << i
-        s = gain[i] + ideal(rest & ~ties[i])
-        if rest & ties[i]:
-            s = max(s, ideal(rest))
-        memo[mask] = s
-        return s
-
-    def options(mask, limit):
-        """Conflict-free sets inside `mask`: (weight, loss) for each losing at most `limit`."""
-        if mask in lists and lists[mask][0] >= limit:
-            return lists[mask][1]
-        i = mask.bit_length() - 1
-        rest = mask ^ 1 << i
-        free = rest & ~ties[i]
-        a = good & rest
-        b = good & free
-        d = gain[i] + (memo[b] if b in memo else ideal(b)) - (memo[a] if a in memo else ideal(a))
-        out = []
-        if d <= limit:
-            out = options(rest, limit - d if d > 0 else limit)
-            if d > 0:
-                t = limit - d
-                out = [(x, d + y) for x, y in out if y <= t]
-        if d >= -limit:
-            s = max(-d, 0)
-            t = limit - s
-            a = w[i]
-            out = out + [(x + a, s + y) for x, y in options(free, t) if y <= t]
-        fuel[0] -= 4 * len(out)
-        if fuel[0] < 0:
-            raise OverflowError
-        if len(out) > 4:
-            out = thin(out, p)
-        lists[mask] = limit, out
-        return out
-
-    return ideal(good), lambda limit: options((1 << len(w)) - 1, limit)
 
 
 def thin(states, p):
@@ -82,22 +31,20 @@ def match(base, single, limit, p, room, fuel):
     """Least loss over the choices that lose at most `limit` in each half (huge if none fits), and
     whether all were listed: without fuel the lists stop growing."""
     whole = True
-    halves = [(0, 0)], [(0, 0)]
-    side = 0
+    one = [(0, 0)]
+    two = [(0, 0)]
     for group in base:
+        if len(one) > len(two):
+            one, two = two, one
         opts = [t for t in group if t[1] <= limit] if type(group) is list else group(limit)
-        if len(opts) > 1:
-            side = len(halves[0]) > len(halves[1])
-        size = len(opts) * len(halves[side])
+        size = len(opts) * len(one)
         fuel[0] -= size
         if size > 1000 and fuel[0] < 0:
             whole = False
             opts = [min(opts, key=lambda t: t[1])]  # the ideal set of the group only
-        part = [(x + a, y + s) for a, s in opts for x, y in halves[side] if y + s <= limit]
-        if len(part) > 200:
-            part = thin(part, p)
-        halves[side][:] = part
-    one, two = halves
+        one = [(x + a, y + s) for a, s in opts for x, y in one if y + s <= limit]
+        if len(one) > 200:
+            one = thin(one, p)
     full = 100
     # large losses first: the lists stay short for longest
     for s, a in reversed(single[:bisect_right(single, (limit, 1 << 60))]):
@@ -134,14 +81,10 @@ def match(base, single, limit, p, room, fuel):
 
 def rare(name):
     """A function of search.py, which is read only when an instance needs it."""
-    if not extra:
-        extra['by_lists'] = by_lists
+    if name not in globals():
         with open(__file__[:-7] + 'search.py', 'rb', 0) as f:
-            exec(compile(f.read(), 'search.py', 'exec'), extra)
-    return extra[name]
-
-
-extra = {}
+            exec(compile(f.read(), 'search.py', 'exec'), globals())
+    return globals()[name]
 
 
 def answer(cap, w, v, pairs):
@@ -183,6 +126,7 @@ def by_lists(cap, w, v, pairs, plus, fuel):
     room = cap
     ban = 0
     p = 0
+    k = 0
     for i in order:
         if not ban >> i & 1:
             room -= w[i]
@@ -190,68 +134,20 @@ def by_lists(cap, w, v, pairs, plus, fuel):
                 p = ratio[i]
                 break
             ban |= near[i]
-    groups = []
-    free = order
-    if pairs:
-        free = []
-        seen = 0
-        for i in order:
-            if not near[i]:
-                free.append(i)
-            elif not seen >> i & 1:
-                items = [i]
-                part = 1 << i
-                for j in items:  # grows as neighbours turn up
-                    new = near[j] & ~part
-                    part |= new
-                    while new:
-                        b = new & -new
-                        new ^= b
-                        items.append(b.bit_length() - 1)
-                seen |= part
-                fuel[0] -= 4 * len(items)
-                if len(items) > 30 and fuel[2] or fuel[0] < 0:
-                    raise OverflowError
-                if len(items) > 30:
-                    items = rare('line_up')(items, near)
-                groups.append(items)
+        k += 1
     gain = [b - p * a for a, b in zip(w, v)]
-    room = cap
-    total = 0
-    single = []
-    for i in free:
-        g = gain[i]
-        if g > 0:
-            room -= w[i]
-            total += g
-            single.append((g, -w[i]))
-        else:
-            single.append((-g, w[i]))
-    base = []
-    for group in groups:
-        if len(group) < 10:
-            # a small group: all its conflict-free sets
-            sets = [(0, 0, 0)]
-            for i in group:
-                a = w[i]
-                g = gain[i]
-                t = near[i]
-                sets += [(x + a, y + g, ban | t) for x, y, ban in sets if not ban >> i & 1]
-            g = max([y for x, y, ban in sets])
-            sets = [(x, g - y) for x, y, ban in sets]
-            total += g
-            base.append(sets)
-            continue
-        group.reverse()  # the sets are listed from the last item down
-        ties = [sum([1 << k for k, j in enumerate(group) if near[i] >> j & 1]) for i in group]
-        g, sets = tied([w[i] for i in group], [gain[i] for i in group], ties, p, fuel)
-        total += g
-        base.append(sets)
-    # value = total + p * cap - loss - p * (unused weight)
-    single.sort()
-    limit = single and single[min(len(single) - 1, 9)][0] or p or 1
-    top = total + p * cap
+    # first limit: the 10th smallest loss among the items next to the break
+    small = sorted([abs(gain[i]) for i in (order[max(k - 12, 0):k + 12] if p else order)])
+    limit = small and small[min(len(small) - 1, 9)] or p or 1
+    far = 0
     while 1:
+        if limit > far:
+            # an item that loses more than `far` by itself is in no set that loses less: without
+            # those, most ties are gone
+            far = 2 * limit
+            total, room, base, single = split(cap, w, near, gain, p, far, [i for i in order if gain[i] >= -far], pairs, fuel)
+            # value = total + p * cap - loss - p * (unused weight)
+            top = total + p * cap
         # values are whole numbers: a set better than the known one loses at least one unit less
         # (.9 leaves room for rounding, which stays far below .05)
         most = top - fuel[1] + plus - .9
@@ -268,7 +164,80 @@ def by_lists(cap, w, v, pairs, plus, fuel):
             raise OverflowError
         if limit == most:
             return fuel[1] - plus
-        limit *= 3
+        limit *= 2
+
+
+def split(cap, w, near, gain, p, far, order, pairs, fuel):
+    """The ideal choice among the items of `order`: its gain and the room it leaves; then what the
+    groups of tied items and the items without ties can change, as (weight, loss)."""
+    room = cap
+    total = 0
+    base = []
+    if pairs:
+        free = []
+        left = sum([1 << i for i in order])
+        seen = 0
+        for i in order:
+            if not near[i] & left:
+                free.append(i)
+            elif not seen >> i & 1:
+                items = [i]
+                part = 1 << i
+                for j in items:  # grows as neighbours turn up
+                    new = near[j] & left & ~part
+                    part |= new
+                    while new:
+                        b = new & -new
+                        new ^= b
+                        items.append(b.bit_length() - 1)
+                seen |= part
+                fuel[0] -= 4 * len(items)
+                if len(items) > 30 and fuel[2] or fuel[0] < 0:
+                    raise OverflowError
+                # all conflict-free sets of the group, gaining items first; a set goes when even all
+                # gains to come leave it more than `far` behind the best. Weights count from the best
+                items.sort(key=gain.__getitem__, reverse=True)
+                rest = sum([gain[i] for i in items if gain[i] > 0])
+                sets = [(0, 0, 0)]
+                for i in items:
+                    a = w[i]
+                    g = gain[i]
+                    t = near[i]
+                    if g > 0:
+                        rest -= g
+                    sets += [(y + g, x + a, ban | t) for y, x, ban in sets if not ban >> i & 1]
+                    if len(sets) > 16:
+                        t = max(sets)[0] - rest - far - .1  # .1 for rounding
+                        sets = [one for one in sets if one[0] >= t]
+                        if len(sets) > 1000:
+                            break
+                else:
+                    fuel[0] -= len(sets)
+                    g, a, t = max(sets)
+                    total += g
+                    room -= a
+                    sets = [(x - a, g - y) for y, x, ban in sets if g - y <= far]
+                    if len(sets) > 4:
+                        sets = thin(sets, p)
+                    if sets != [(0, 0)]:  # the one set left may be lighter than the best counted
+                        base.append(sets)
+                    continue
+                g, sets = rare('tied')(items, w, gain, [x & left for x in near], p, fuel)
+                total += g
+                base.append(sets)
+        order = free
+    single = []
+    for i in order:
+        g = gain[i]
+        if g > 0:
+            room -= w[i]
+            total += g
+            if g <= far:
+                single.append((g, -w[i]))
+        else:
+            single.append((-g, w[i]))
+    single.sort()
+    return total, room, base, single
 
 
 def main():
