@@ -8,60 +8,112 @@ import os
 from bisect import bisect_right
 
 
-def group_options(items, w, gain, near, limit):
-    """Conflict-free sets of one group: (weight, loss) for each losing at most `limit`."""
-    memo = {0: 0}
-
-    def ideal(mask):
-        if mask in memo:
-            return memo[mask]
-        b = mask & -mask
-        i = b.bit_length() - 1
-        rest = mask ^ b
-        t = near[i] & mask
-        if t:
-            s = max(ideal(rest), gain[i] + ideal(rest & ~t))
-        else:
-            s = gain[i] + ideal(rest)
-        memo[mask] = s
-        return s
-
-    good = 0
+def line_up(items, near):
+    """Order a group so that few open items ever touch the finished ones, and number it anew."""
+    todo = 0
     for i in items:
-        if gain[i] > 0:
+        todo |= 1 << i
+    i = min(items, key=lambda j: near[j].bit_count())
+    edge = 0
+    order = []
+    while 1:
+        order.append(i)
+        todo &= ~(1 << i)
+        edge = (edge | near[i]) & todo
+        if not edge:
+            break
+        least = 999
+        new = edge
+        far = todo & ~edge
+        while new:
+            b = new & -new
+            new ^= b
+            j = b.bit_length() - 1
+            c = (near[j] & far).bit_count()
+            if c < least:
+                least = c
+                i = j
+    ties = []
+    for i in order:
+        t = near[i]
+        ties.append(sum([1 << k for k, j in enumerate(order) if t >> j & 1]))
+    return order, ties
+
+
+def ideal(mask, gain, ties, memo):
+    """Largest gain of a conflict-free set inside `mask`."""
+    b = mask & -mask
+    i = b.bit_length() - 1
+    rest = mask ^ b
+    s = memo[rest] if rest in memo else ideal(rest, gain, ties, memo)
+    t = ties[i] & rest
+    if t:
+        rest ^= t
+        g = gain[i] + (memo[rest] if rest in memo else ideal(rest, gain, ties, memo))
+        if g > s:
+            s = g
+    else:
+        s += gain[i]
+    memo[mask] = s
+    return s
+
+
+def group_start(w, gain, ties):
+    """Best gain of a group, the weight of one set that has it, and what the search needs again."""
+    good = 0
+    for i, g in enumerate(gain):
+        if g > 0:
             good |= 1 << i
-    best = ideal(good)
-    if limit < 0:
-        # one ideal set, to start from
-        weight = 0
-        while good:
-            b = good & -good
-            i = b.bit_length() - 1
-            rest = good ^ b
-            t = rest & ~near[i]
-            if gain[i] + ideal(t) == ideal(good):
-                weight += w[i]
-                good = t
-            else:
-                good = rest
-        return best, weight
+    memo = {0: 0}
+    best = ideal(good, gain, ties, memo) if good else 0
+    weight = 0
+    m = good
+    while m:
+        b = m & -m
+        i = b.bit_length() - 1
+        rest = m ^ b
+        t = rest & ~ties[i]
+        if t not in memo:
+            ideal(t, gain, ties, memo)
+        if gain[i] + memo[t] == memo[m]:
+            weight += w[i]
+            m = t
+        else:
+            m = rest
+    return best, weight, good, memo
+
+
+def group_options(w, gain, ties, best, good, memo, limit, p):
+    """Conflict-free sets of one group: (weight, loss) for each losing at most `limit`."""
     floor = best - limit
     states = [(0, 0, 0)]
-    for i in items:
+    left = (1 << len(w)) - 1
+    full = 60
+    for i, g in enumerate(gain):
         b = 1 << i
-        good &= ~b
-        g = gain[i]
+        left ^= b
+        good &= left
         a = w[i]
-        n = near[i]
+        n = ties[i]
         new = []
         for ban, weight, got in states:
-            if got + ideal(good & ~ban) >= floor:
+            m = good & ~ban
+            if got + (memo[m] if m in memo else ideal(m, gain, ties, memo)) >= floor:
                 new.append((ban, weight, got))
             if not ban & b:
                 ban |= n
-                if got + g + ideal(good & ~ban) >= floor:
-                    new.append((ban, weight + a, got + g))
+                m = good & ~ban
+                got += g
+                if got + (memo[m] if m in memo else ideal(m, gain, ties, memo)) >= floor:
+                    new.append((ban, weight + a, got))
         states = new
+        if len(states) > full:
+            # among states with the same items still allowed, drop the heavier and no better
+            kinds = {}
+            for ban, weight, got in states:
+                kinds.setdefault(ban & left, []).append((weight, -got))
+            states = [(ban, weight, -y) for ban, part in kinds.items() for weight, y in thin(part, p)]
+            full = 60 + 2 * len(states)
     return [(weight, best - got) for ban, weight, got in states]
 
 
@@ -130,7 +182,7 @@ def answer(cap, w, v, pairs):
                     items.append(j)
                     new = (new | near[j]) & ~part
                 seen |= part
-                groups.append(items)
+                groups.append(line_up(items, near))
     else:
         free = sorted([i for i in range(n) if w[i] <= cap], key=lambda i: -v[i] / w[i])
         room = cap
@@ -156,11 +208,13 @@ def answer(cap, w, v, pairs):
         else:
             single.append((-g, w[i]))
     base = []
-    for items in groups:
-        g, a = group_options(items, w, gain, near, -1)
+    for order, ties in groups:
+        weights = [w[i] for i in order]
+        gains = [gain[i] for i in order]
+        g, a, good, memo = group_start(weights, gains, ties)
         room -= a
         total += g
-        base.append(a)
+        base.append((a, (weights, gains, ties, g, good, memo)))
     # value * q = total + p * cap - loss - p * (unused weight)
     single.sort()
     if not p and room >= 0:
@@ -171,8 +225,8 @@ def answer(cap, w, v, pairs):
     while 1:
         halves = [(0, 0)], [(0, 0)]
         side = 0
-        for items, a0 in zip(groups, base):
-            opts = [(a - a0, s) for a, s in group_options(items, w, gain, near, limit)]
+        for a0, group in base:
+            opts = [(a - a0, s) for a, s in group_options(*group, limit, p)]
             if len(opts) > 1:
                 side = len(halves[0]) > len(halves[1])
             halves[side][:] = [(x + a, y + s) for a, s in opts for x, y in halves[side] if y + s <= limit]
