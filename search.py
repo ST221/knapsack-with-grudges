@@ -51,7 +51,8 @@ def dive(trip, steps):
 
 
 def line_up(items, near):
-    """Order a group so that few open items ever touch the finished ones, and number it anew."""
+    """Order a group so that few open items ever touch the finished ones,
+    so that the memory of ideal() stays small."""
     todo = 0
     for i in items:
         todo |= 1 << i
@@ -75,8 +76,4 @@ def line_up(items, near):
             if c < least:
                 least = c
                 i = j
-    ties = []
-    for i in order:
-        t = near[i]
-        ties.append(sum([1 << k for k, j in enumerate(order) if t >> j & 1]))
-    return order, ties
+    return order

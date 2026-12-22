@@ -12,94 +12,80 @@ from _operator import truediv
 # `fuel` goes through all the list work: [work left, best value known, first try].
 
 
-def number(items, near):
-    """Number a group anew: its items, and the ties of each as bits."""
-    return items, [sum([1 << k for k, j in enumerate(items) if near[i] >> j & 1]) for i in items]
+def tied(w, gain, ties, p, fuel):
+    """A group of items tied by conflicts: its largest gain, and a function listing its sets."""
+    memo = {0: 0}
+    lists = {0: (1e99, [(0, 0)])}
+    good = sum([1 << i for i, g in enumerate(gain) if g > 0])
 
-
-def ideal(mask, gain, ties, memo, fuel):
-    """Largest gain of a conflict-free set inside `mask`."""
-    fuel[0] -= 4
-    if fuel[0] < 0:
-        raise OverflowError
-    b = mask & -mask
-    i = b.bit_length() - 1
-    rest = mask ^ b
-    s = memo[rest] if rest in memo else ideal(rest, gain, ties, memo, fuel)
-    t = ties[i] & rest
-    if t:
-        rest ^= t
-        g = gain[i] + (memo[rest] if rest in memo else ideal(rest, gain, ties, memo, fuel))
-        if g > s:
-            s = g
-    else:
-        s += gain[i]
-    memo[mask] = s
-    return s
-
-
-def group_options(w, gain, ties, good, memo, limit, p, fuel):
-    """Conflict-free sets of one group: (weight, loss) for each losing at most `limit`."""
-    best = memo[good]
-    floor = best - limit
-    states = [(0, 0, 0)]
-    left = (1 << len(w)) - 1
-    full = 60
-    for i, g in enumerate(gain):
-        b = 1 << i
-        left ^= b
-        good &= left
-        a = w[i]
-        n = ties[i]
-        new = []
-        fuel[0] -= 4 * len(states)
+    def ideal(mask):
+        """Largest gain of a conflict-free set inside `mask`, whose items all gain."""
+        if mask in memo:
+            return memo[mask]
+        fuel[0] -= 4
         if fuel[0] < 0:
             raise OverflowError
-        for ban, weight, got in states:
-            m = good & ~ban
-            if got + (memo[m] if m in memo else ideal(m, gain, ties, memo, fuel)) >= floor:
-                new.append((ban, weight, got))
-            if not ban & b:
-                ban |= n
-                m = good & ~ban
-                got += g
-                if got + (memo[m] if m in memo else ideal(m, gain, ties, memo, fuel)) >= floor:
-                    new.append((ban, weight + a, got))
-        states = new
-        if len(states) > full:
-            # among states with the same items still allowed, drop the heavier and no better
-            kinds = {}
-            for ban, weight, got in states:
-                kinds.setdefault(ban & left, []).append((weight, -got))
-            states = [(ban, weight, -y) for ban, part in kinds.items() for weight, y in thin(part, p)]
-            full = 60 + 2 * len(states)
-    return [(weight, best - got) for ban, weight, got in states]
+        i = mask.bit_length() - 1
+        rest = mask ^ 1 << i
+        s = gain[i] + ideal(rest & ~ties[i])
+        if rest & ties[i]:
+            s = max(s, ideal(rest))
+        memo[mask] = s
+        return s
+
+    def options(mask, limit):
+        """Conflict-free sets inside `mask`: (weight, loss) for each losing at most `limit`."""
+        if mask in lists and lists[mask][0] >= limit:
+            return lists[mask][1]
+        i = mask.bit_length() - 1
+        rest = mask ^ 1 << i
+        free = rest & ~ties[i]
+        a = good & rest
+        b = good & free
+        d = gain[i] + (memo[b] if b in memo else ideal(b)) - (memo[a] if a in memo else ideal(a))
+        out = []
+        if d <= limit:
+            out = options(rest, limit - d if d > 0 else limit)
+            if d > 0:
+                t = limit - d
+                out = [(x, d + y) for x, y in out if y <= t]
+        if d >= -limit:
+            s = max(-d, 0)
+            t = limit - s
+            a = w[i]
+            out = out + [(x + a, s + y) for x, y in options(free, t) if y <= t]
+        fuel[0] -= 4 * len(out)
+        if fuel[0] < 0:
+            raise OverflowError
+        if len(out) > 4:
+            out = thin(out, p)
+        lists[mask] = limit, out
+        return out
+
+    return ideal(good), lambda limit: options((1 << len(w)) - 1, limit)
 
 
 def thin(states, p):
     """Drop every state that is no lighter and no more valuable than another."""
     states.sort()
     out = []
-    m = None
+    m = 1e99
     for t in states:
         y = t[1] - p * t[0]
-        if m is None or y < m:
-            m = y
+        if y < m:
+            m = y - .5
             out.append(t)
     return out
 
 
 def match(base, single, limit, p, room, fuel):
-    """Least loss over the choices that lose at most `limit` in each half (None if none fits), and
+    """Least loss over the choices that lose at most `limit` in each half (huge if none fits), and
     whether all were listed: without fuel the lists stop growing."""
     whole = True
     halves = [(0, 0)], [(0, 0)]
     side = 0
     for group in base:
-        if type(group) is list:
-            opts = [(a, s) for s, a in group if s <= limit]
-        else:
-            opts = group_options(*group, limit, p, fuel)
+        opts = [t for t in group if t[1] <= limit] if type(group) is list else group(limit)
         if len(opts) > 1:
             side = len(halves[0]) > len(halves[1])
         size = len(opts) * len(halves[side])
@@ -130,20 +116,20 @@ def match(base, single, limit, p, room, fuel):
     one.sort()
     keys = [x for x, _ in one]
     low = []
-    m = None
+    m = 1e99
     for x, y in one:
         y -= p * x
-        if m is None or y < m:
+        if y < m:
             m = y
         low.append(m)
-    best = None
+    best = 1e99
     for x, y in two:
         k = bisect_right(keys, room - x)
         if k:
             y += low[k - 1] - p * x
-            if best is None or y < best:
+            if y < best:
                 best = y
-    return best if best is None else best + p * room, whole
+    return best + p * room, whole
 
 
 def search():
@@ -196,7 +182,8 @@ def by_lists(cap, w, v, pairs, plus, fuel):
             if w[a] <= cap and w[b] <= cap:
                 near[a] |= 1 << b
                 near[b] |= 1 << a
-        ties = [x.bit_count() for x in near]
+        # an item in over 12 pairs needs over 12 pairs
+        ties = [x.bit_count() for x in near] if len(pairs) > 12 else [0]
         top = max(ties)
         if top > 12:
             if fuel[2] and top < n - 1:
@@ -217,13 +204,11 @@ def by_lists(cap, w, v, pairs, plus, fuel):
     room = cap
     ban = 0
     p = 0
-    q = 1
     for i in order:
         if not ban >> i & 1:
             room -= w[i]
             if room < 0:
-                p = v[i]
-                q = w[i]
+                p = ratio[i]
                 break
             ban |= near[i]
     groups = []
@@ -248,11 +233,10 @@ def by_lists(cap, w, v, pairs, plus, fuel):
                 fuel[0] -= 4 * len(items)
                 if len(items) > 30 and fuel[2] or fuel[0] < 0:
                     raise OverflowError
-                if len(items) > 9:
-                    # over 30 items the search has run before, so its file is there
-                    items = (number if len(items) < 31 else extra['line_up'])(items, near)
+                if len(items) > 30:
+                    items = extra['line_up'](items, near)  # the search has run before: its file is there
                 groups.append(items)
-    gain = [b * q - p * a for a, b in zip(w, v)]
+    gain = [b - p * a for a, b in zip(w, v)]
     room = cap
     total = 0
     single = []
@@ -266,7 +250,7 @@ def by_lists(cap, w, v, pairs, plus, fuel):
             single.append((-g, w[i]))
     base = []
     for group in groups:
-        if type(group) is list:
+        if len(group) < 10:
             # a small group: all its conflict-free sets
             sets = [(0, 0, 0)]
             for i in group:
@@ -275,34 +259,32 @@ def by_lists(cap, w, v, pairs, plus, fuel):
                 t = near[i]
                 sets += [(x + a, y + g, ban | t) for x, y, ban in sets if not ban >> i & 1]
             g = max([y for x, y, ban in sets])
-            sets = [(g - y, x) for x, y, ban in sets]
+            sets = [(x, g - y) for x, y, ban in sets]
             total += g
             base.append(sets)
             continue
-        line, ties = group
-        weights = [w[i] for i in line]
-        gains = [gain[i] for i in line]
-        good = sum([1 << i for i, g in enumerate(gains) if g > 0])
-        memo = {0: 0}
-        total += good and ideal(good, gains, ties, memo, fuel)
-        base.append((weights, gains, ties, good, memo))
-    # value * q = total + p * cap - loss - p * (unused weight)
+        group.reverse()  # the sets are listed from the last item down
+        ties = [sum([1 << k for k, j in enumerate(group) if near[i] >> j & 1]) for i in group]
+        g, sets = tied([w[i] for i in group], [gain[i] for i in group], ties, p, fuel)
+        total += g
+        base.append(sets)
+    # value = total + p * cap - loss - p * (unused weight)
     single.sort()
-    limit = single[min(len(single) - 1, 9)][0] if single else 0
-    if not limit:
-        limit = p or 1
+    limit = single and single[min(len(single) - 1, 9)][0] or p or 1
     top = total + p * cap
     while 1:
-        # what is known already bounds the loss worth looking at
-        most = top - (fuel[1] - plus) * q
+        # values are whole numbers: a set better than the known one loses at least one unit less
+        # (.9 leaves room for rounding, which stays far below .05)
+        most = top - fuel[1] + plus - .9
         if most < 0:
             return fuel[1] - plus
         limit = min(limit, most)
         best, whole = match(base, single, limit, p, room, fuel)
-        if best is not None:
-            if best < q or whole and best <= limit:
-                return (top - best) // q
-            fuel[1] = max(fuel[1], plus + (top - best) // q)
+        if best < 1e99:
+            good = round(top - best)
+            if best < .9 or whole and best < limit + .9:
+                return good
+            fuel[1] = max(fuel[1], plus + good)
         if not whole:
             raise OverflowError
         if limit == most:
