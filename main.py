@@ -163,8 +163,9 @@ def match(base, single, limit, p, room, fuel):
         halves[side][:] = part
     one, two = halves
     full = 100
-    for s, a in single:
-        if s > limit or not whole:
+    # large losses first: the lists stay short for longest
+    for s, a in reversed(single[:bisect_right(single, (limit, 1 << 60))]):
+        if not whole:
             break
         if len(one) > len(two):
             one, two = two, one
