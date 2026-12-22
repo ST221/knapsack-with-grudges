@@ -5,7 +5,7 @@
 # both halves of the items, and matching them by weight; the limit grows until the best match is
 # inside it, which proves it. Lists that grow too long take turns with a depth-first search.
 import os
-from bisect import bisect_right
+from _bisect import bisect_right
 
 
 # `fuel` goes through all the list work: [work left, best value known, first try].
