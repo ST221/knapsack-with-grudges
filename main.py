@@ -8,6 +8,9 @@ import os
 from bisect import bisect_right
 
 
+# `fuel` goes through all the list work: [work left, best value known, first try].
+
+
 def line_up(items, near):
     """Order a group so that few open items ever touch the finished ones, and number it anew."""
     todo = 0
@@ -40,16 +43,19 @@ def line_up(items, near):
     return order, ties
 
 
-def ideal(mask, gain, ties, memo):
+def ideal(mask, gain, ties, memo, fuel):
     """Largest gain of a conflict-free set inside `mask`."""
+    fuel[0] -= 4
+    if fuel[0] < 0:
+        raise OverflowError
     b = mask & -mask
     i = b.bit_length() - 1
     rest = mask ^ b
-    s = memo[rest] if rest in memo else ideal(rest, gain, ties, memo)
+    s = memo[rest] if rest in memo else ideal(rest, gain, ties, memo, fuel)
     t = ties[i] & rest
     if t:
         rest ^= t
-        g = gain[i] + (memo[rest] if rest in memo else ideal(rest, gain, ties, memo))
+        g = gain[i] + (memo[rest] if rest in memo else ideal(rest, gain, ties, memo, fuel))
         if g > s:
             s = g
     else:
@@ -58,14 +64,14 @@ def ideal(mask, gain, ties, memo):
     return s
 
 
-def group_start(w, gain, ties):
+def group_start(w, gain, ties, fuel):
     """Best gain of a group, the weight of one set that has it, and what the search needs again."""
     good = 0
     for i, g in enumerate(gain):
         if g > 0:
             good |= 1 << i
     memo = {0: 0}
-    best = ideal(good, gain, ties, memo) if good else 0
+    best = ideal(good, gain, ties, memo, fuel) if good else 0
     weight = 0
     m = good
     while m:
@@ -74,7 +80,7 @@ def group_start(w, gain, ties):
         rest = m ^ b
         t = rest & ~ties[i]
         if t not in memo:
-            ideal(t, gain, ties, memo)
+            ideal(t, gain, ties, memo, fuel)
         if gain[i] + memo[t] == memo[m]:
             weight += w[i]
             m = t
@@ -83,7 +89,7 @@ def group_start(w, gain, ties):
     return best, weight, good, memo
 
 
-def group_options(w, gain, ties, best, good, memo, limit, p, most):
+def group_options(w, gain, ties, best, good, memo, limit, p, fuel):
     """Conflict-free sets of one group: (weight, loss) for each losing at most `limit`."""
     floor = best - limit
     states = [(0, 0, 0)]
@@ -96,15 +102,18 @@ def group_options(w, gain, ties, best, good, memo, limit, p, most):
         a = w[i]
         n = ties[i]
         new = []
+        fuel[0] -= 4 * len(states)
+        if fuel[0] < 0:
+            raise OverflowError
         for ban, weight, got in states:
             m = good & ~ban
-            if got + (memo[m] if m in memo else ideal(m, gain, ties, memo)) >= floor:
+            if got + (memo[m] if m in memo else ideal(m, gain, ties, memo, fuel)) >= floor:
                 new.append((ban, weight, got))
             if not ban & b:
                 ban |= n
                 m = good & ~ban
                 got += g
-                if got + (memo[m] if m in memo else ideal(m, gain, ties, memo)) >= floor:
+                if got + (memo[m] if m in memo else ideal(m, gain, ties, memo, fuel)) >= floor:
                     new.append((ban, weight + a, got))
         states = new
         if len(states) > full:
@@ -113,8 +122,6 @@ def group_options(w, gain, ties, best, good, memo, limit, p, most):
             for ban, weight, got in states:
                 kinds.setdefault(ban & left, []).append((weight, -got))
             states = [(ban, weight, -y) for ban, part in kinds.items() for weight, y in thin(part, p)]
-            if len(states) > most:
-                return None
             full = 60 + 2 * len(states)
     return [(weight, best - got) for ban, weight, got in states]
 
@@ -139,64 +146,61 @@ def dive(trip, steps):
     n = len(row)
     while stack and steps > 0:
         i, room, got, ban = stack.pop()
-        # take items in order while they fit, leaving a branch behind at each
-        while 1:
+        while i < n:
             steps -= 1
             c = room
-            s = got
-            first = -1
+            s = got + spare
             for j in range(i, n):
                 a, g, b, t = row[j]
                 if not ban & b:
                     if a <= c:
                         c -= a
                         s += g
-                        if first < 0:
-                            first = j
                     else:
                         s += g * c // a
                         break
-            if s + spare <= best:
+            else:
+                j = n
+            if s <= best:
                 break
-            if first < 0:
-                # the next open item does not fit: step over it
+            # take the open items before the one that breaks the fill, leaving a branch behind at
+            # each; the bound holds until one of them bans a later item
+            for i in range(i, j):
+                a, g, b, t = row[i]
+                if not ban & b:
+                    stack.append((i + 1, room, got, ban))
+                    room -= a
+                    got += g
+                    if t & ~ban:
+                        ban |= t
+                        i += 1
+                        break
+            else:
                 i = j + 1
-                if i >= n:
-                    break
-                continue
-            a, g, b, t = row[first]
-            i = first + 1
-            stack.append((i, room, got, ban))
-            room -= a
-            got += g
-            ban |= t
             if got > best:
                 best = got
     trip[0] = best
     return not stack
 
 
-def match(base, single, limit, p, room, most):
+def match(base, single, limit, p, room, fuel):
     """Least loss over the choices that lose at most `limit` in each half (None if none fits), and
-    whether all were listed: a list that outgrows `most` stops there."""
+    whether all were listed: without fuel the lists stop growing."""
     whole = True
     halves = [(0, 0)], [(0, 0)]
     side = 0
     for a0, group in base:
-        opts = group_options(*group, limit, p, most)
-        if opts is None:
-            whole = False
-            continue
+        opts = group_options(*group, limit, p, fuel)
         if len(opts) > 1:
             side = len(halves[0]) > len(halves[1])
-        if len(opts) * len(halves[side]) > 40 * most:
+        size = len(opts) * len(halves[side])
+        fuel[0] -= size
+        if size > 1000 and fuel[0] < 0:
             whole = False
             continue
         part = [(x + a - a0, y + s) for a, s in opts for x, y in halves[side] if y + s <= limit]
         if len(part) > 200:
             part = thin(part, p)
-            if len(part) > most:
-                whole = False
         halves[side][:] = part
     one, two = halves
     full = 100
@@ -208,8 +212,9 @@ def match(base, single, limit, p, room, most):
         t = limit - s
         one += [(x + a, y + s) for x, y in one if y <= t]
         if len(one) > full:
+            fuel[0] -= 4 * len(one)
             one = thin(one, p)
-            if len(one) > most:
+            if fuel[0] < 0:
                 whole = False
             full = 2 * len(one) + 100
     one.sort()
@@ -237,8 +242,36 @@ def start(cap, w, v, near, order):
 
 
 def answer(cap, w, v, pairs):
-    n = len(w)
+    size = 20000
+    steps = 600
     trip = None
+    fuel = [size, 0, True]
+    while 1:
+        try:
+            return by_lists(cap, w, v, pairs, 0, fuel)
+        except OverflowError:
+            pass
+        # the lists take too long: turn to the depth-first search for a while
+        if not trip:
+            near = [0] * len(w)
+            for a, b in pairs:
+                near[a] |= 1 << b
+                near[b] |= 1 << a
+            trip = start(cap, w, v, near, sorted([i for i in range(len(w)) if w[i] <= cap], key=lambda i: -v[i] / w[i]))
+        trip[0] = max(trip[0], fuel[1])
+        if dive(trip, steps):
+            return trip[0]
+        steps *= 16
+        size += size >> 1
+        fuel = [size, trip[0], False]
+
+
+def by_lists(cap, w, v, pairs, plus, fuel):
+    """The answer, or fuel[1] - plus when that is no less; `plus` is the value taken before."""
+    n = len(w)
+    fuel[0] -= 12 * (n + len(pairs))
+    if fuel[0] < 0:
+        raise OverflowError
     if pairs:
         near = [0] * n
         for a, b in pairs:
@@ -248,17 +281,20 @@ def answer(cap, w, v, pairs):
         ties = [x.bit_count() for x in near]
         top = max(ties)
         if top > 8:
+            if fuel[2] and top < n - 1:
+                raise OverflowError
             # an item tied to many others: answer without it, and with it but none of those
             i = ties.index(top)
             t = near[i]
             rest = [(a, b) for a, b in pairs if a != i and b != i]
             keep = [j for j in range(n) if j != i and not t >> j & 1]
             place = {j: k for k, j in enumerate(keep)}
-            taken = v[i] + answer(cap - w[i], [w[j] for j in keep], [v[j] for j in keep],
-                                  [(place[a], place[b]) for a, b in rest if a in place and b in place])
+            taken = v[i] + by_lists(cap - w[i], [w[j] for j in keep], [v[j] for j in keep],
+                                    [(place[a], place[b]) for a, b in rest if a in place and b in place], plus + v[i], fuel)
+            fuel[1] = max(fuel[1], plus + taken)
             w = w[:]
             w[i] = cap + 1
-            return max(taken, answer(cap, w, v, rest))
+            return max(taken, by_lists(cap, w, v, rest, plus, fuel))
         order = sorted([i for i in range(n) if w[i] <= cap], key=lambda i: -v[i] / w[i])
         room = cap
         ban = 0
@@ -289,14 +325,12 @@ def answer(cap, w, v, pairs):
                     items.append(j)
                     new = (new | near[j]) & ~part
                 seen |= part
+                fuel[0] -= 4 * len(items)
+                if len(items) > 20 and fuel[2] or fuel[0] < 0:
+                    raise OverflowError
                 groups.append(line_up(items, near))
-                if len(items) > 20 and not trip:
-                    trip = start(cap, w, v, near, order)
-                    if dive(trip, 4000):
-                        return trip[0]
     else:
-        order = free = sorted([i for i in range(n) if w[i] <= cap], key=lambda i: -v[i] / w[i])
-        near = [0] * n
+        free = sorted([i for i in range(n) if w[i] <= cap], key=lambda i: -v[i] / w[i])
         room = cap
         p = 0
         q = 1
@@ -323,7 +357,7 @@ def answer(cap, w, v, pairs):
     for line, ties in groups:
         weights = [w[i] for i in line]
         gains = [gain[i] for i in line]
-        g, a, good, memo = group_start(weights, gains, ties)
+        g, a, good, memo = group_start(weights, gains, ties, fuel)
         room -= a
         total += g
         base.append((a, (weights, gains, ties, g, good, memo)))
@@ -335,25 +369,22 @@ def answer(cap, w, v, pairs):
     if not limit:
         limit = p or 1
     top = total + p * cap
-    most = 500
-    steps = 4000
     while 1:
-        best, whole = match(base, single, limit, p, room, most)
-        if best is not None and (best < q or whole and best <= limit):
-            return (top - best) // q
-        if whole:
-            limit = limit * 3 if best is None else min(best, limit * 3)
-        else:
-            # the lists grow too long: turn to the depth-first search for a while
-            if not trip:
-                trip = start(cap, w, v, near, order)
-            if best is not None:
-                trip[0] = max(trip[0], (top - best) // q)
-            if dive(trip, steps):
-                return trip[0]
-            most *= 2
-            steps *= 4
-            limit = min(limit, top - trip[0] * q)
+        # what is known already bounds the loss worth looking at
+        most = top - (fuel[1] - plus) * q
+        if most < 0:
+            return fuel[1] - plus
+        limit = min(limit, most)
+        best, whole = match(base, single, limit, p, room, fuel)
+        if best is not None:
+            if best < q or whole and best <= limit:
+                return (top - best) // q
+            fuel[1] = max(fuel[1], plus + (top - best) // q)
+        if not whole:
+            raise OverflowError
+        if limit == most:
+            return fuel[1] - plus
+        limit *= 3
 
 
 def main():
