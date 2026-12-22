@@ -104,9 +104,9 @@ def by_lists(cap, w, v, pairs, plus, fuel):
         top = max(ties)
         if top > 16:
             i = ties.index(top)
-            if top < n - 1:
+            if top < sum([a <= cap for a in w]) - 1:
                 return rare('hub')(cap, w, v, pairs, plus, fuel, near[i], i)
-            # tied to every other item: alone, or not at all
+            # tied to every other item that fits: alone, or not at all
             fuel[1] = max(fuel[1], plus + v[i])
             w = w[:]
             w[i] = cap + 1
