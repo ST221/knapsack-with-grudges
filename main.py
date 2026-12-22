@@ -190,7 +190,10 @@ def match(base, single, limit, p, room, fuel):
     halves = [(0, 0)], [(0, 0)]
     side = 0
     for a0, group in base:
-        opts = group_options(*group, limit, p, fuel)
+        if type(group) is list:
+            opts = [(a, s) for s, a in group if s <= limit]
+        else:
+            opts = group_options(*group, limit, p, fuel)
         if len(opts) > 1:
             side = len(halves[0]) > len(halves[1])
         size = len(opts) * len(halves[side])
@@ -243,7 +246,7 @@ def start(cap, w, v, near, order):
 
 def answer(cap, w, v, pairs):
     size = 20000
-    steps = 600
+    steps = 100
     trip = None
     fuel = [size, 0, True]
     while 1:
@@ -280,7 +283,7 @@ def by_lists(cap, w, v, pairs, plus, fuel):
                 near[b] |= 1 << a
         ties = [x.bit_count() for x in near]
         top = max(ties)
-        if top > 8:
+        if top > 12:
             if fuel[2] and top < n - 1:
                 raise OverflowError
             # an item tied to many others: answer without it, and with it but none of those
@@ -326,9 +329,9 @@ def by_lists(cap, w, v, pairs, plus, fuel):
                     new = (new | near[j]) & ~part
                 seen |= part
                 fuel[0] -= 4 * len(items)
-                if len(items) > 20 and fuel[2] or fuel[0] < 0:
+                if len(items) > 30 and fuel[2] or fuel[0] < 0:
                     raise OverflowError
-                groups.append(line_up(items, near))
+                groups.append(items if len(items) < 10 else line_up(items, near))
     else:
         free = sorted([i for i in range(n) if w[i] <= cap], key=lambda i: -v[i] / w[i])
         room = cap
@@ -354,7 +357,23 @@ def by_lists(cap, w, v, pairs, plus, fuel):
         else:
             single.append((-g, w[i]))
     base = []
-    for line, ties in groups:
+    for group in groups:
+        if type(group) is list:
+            # a small group: all its conflict-free sets
+            sets = [(0, 0, 0)]
+            for i in group:
+                a = w[i]
+                g = gain[i]
+                t = near[i]
+                sets += [(x + a, y + g, ban | t) for x, y, ban in sets if not ban >> i & 1]
+            g = max([y for x, y, ban in sets])
+            sets = [(g - y, x) for x, y, ban in sets]
+            a = min(sets)[1]
+            room -= a
+            total += g
+            base.append((a, sets))
+            continue
+        line, ties = group
         weights = [w[i] for i in line]
         gains = [gain[i] for i in line]
         g, a, good, memo = group_start(weights, gains, ties, fuel)
