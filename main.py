@@ -1,0 +1,242 @@
+# Exact 0/1 knapsack with item conflicts, many instances a file.
+# At a price p/q per unit of weight every item has a gain v*q - p*w. Taking all gains above zero (and,
+# in each group of items tied by conflicts, the best conflict-free set) is the ideal choice; any other
+# choice loses something. The answer is found by listing the choices that lose at most a limit, from
+# both halves of the items, and matching them by weight; the limit grows until the best match is
+# inside it, which proves it.
+import os
+from bisect import bisect_right
+
+
+def group_options(items, w, gain, near, limit):
+    """Conflict-free sets of one group: (weight, loss) for each losing at most `limit`."""
+    memo = {0: 0}
+
+    def ideal(mask):
+        if mask in memo:
+            return memo[mask]
+        b = mask & -mask
+        i = b.bit_length() - 1
+        rest = mask ^ b
+        t = near[i] & mask
+        if t:
+            s = max(ideal(rest), gain[i] + ideal(rest & ~t))
+        else:
+            s = gain[i] + ideal(rest)
+        memo[mask] = s
+        return s
+
+    good = 0
+    for i in items:
+        if gain[i] > 0:
+            good |= 1 << i
+    best = ideal(good)
+    if limit < 0:
+        # one ideal set, to start from
+        weight = 0
+        while good:
+            b = good & -good
+            i = b.bit_length() - 1
+            rest = good ^ b
+            t = rest & ~near[i]
+            if gain[i] + ideal(t) == ideal(good):
+                weight += w[i]
+                good = t
+            else:
+                good = rest
+        return best, weight
+    floor = best - limit
+    states = [(0, 0, 0)]
+    for i in items:
+        b = 1 << i
+        good &= ~b
+        g = gain[i]
+        a = w[i]
+        n = near[i]
+        new = []
+        for ban, weight, got in states:
+            if got + ideal(good & ~ban) >= floor:
+                new.append((ban, weight, got))
+            if not ban & b:
+                ban |= n
+                if got + g + ideal(good & ~ban) >= floor:
+                    new.append((ban, weight + a, got + g))
+        states = new
+    return [(weight, best - got) for ban, weight, got in states]
+
+
+def thin(states, p):
+    """Drop every state that is no lighter and no more valuable than another."""
+    states.sort()
+    out = []
+    m = None
+    for t in states:
+        y = t[1] - p * t[0]
+        if m is None or y < m:
+            m = y
+            out.append(t)
+    return out
+
+
+def answer(cap, w, v, pairs):
+    n = len(w)
+    if pairs:
+        near = [0] * n
+        for a, b in pairs:
+            if w[a] <= cap and w[b] <= cap:
+                near[a] |= 1 << b
+                near[b] |= 1 << a
+        ties = [x.bit_count() for x in near]
+        top = max(ties)
+        if top > 8:
+            # an item tied to many others: answer without it, and with it but none of those
+            i = ties.index(top)
+            t = near[i]
+            rest = [(a, b) for a, b in pairs if a != i and b != i]
+            keep = [j for j in range(n) if j != i and not t >> j & 1]
+            place = {j: k for k, j in enumerate(keep)}
+            taken = v[i] + answer(cap - w[i], [w[j] for j in keep], [v[j] for j in keep],
+                                  [(place[a], place[b]) for a, b in rest if a in place and b in place])
+            w = w[:]
+            w[i] = cap + 1
+            return max(taken, answer(cap, w, v, rest))
+        order = sorted([i for i in range(n) if w[i] <= cap], key=lambda i: -v[i] / w[i])
+        room = cap
+        ban = 0
+        p = 0
+        q = 1
+        for i in order:
+            if not ban >> i & 1:
+                room -= w[i]
+                if room < 0:
+                    p = v[i]
+                    q = w[i]
+                    break
+                ban |= near[i]
+        groups = []
+        free = []
+        seen = 0
+        for i in order:
+            if not near[i]:
+                free.append(i)
+            elif not seen >> i & 1:
+                new = 1 << i
+                part = 0
+                items = []
+                while new:
+                    b = new & -new
+                    part |= b
+                    j = b.bit_length() - 1
+                    items.append(j)
+                    new = (new | near[j]) & ~part
+                seen |= part
+                groups.append(items)
+    else:
+        free = sorted([i for i in range(n) if w[i] <= cap], key=lambda i: -v[i] / w[i])
+        room = cap
+        p = 0
+        q = 1
+        for i in free:
+            room -= w[i]
+            if room < 0:
+                p = v[i]
+                q = w[i]
+                break
+        groups = []
+    gain = [b * q - p * a for a, b in zip(w, v)]
+    room = cap
+    total = 0
+    single = []
+    for i in free:
+        g = gain[i]
+        if g > 0:
+            room -= w[i]
+            total += g
+            single.append((g, -w[i]))
+        else:
+            single.append((-g, w[i]))
+    base = []
+    for items in groups:
+        g, a = group_options(items, w, gain, near, -1)
+        room -= a
+        total += g
+        base.append(a)
+    # value * q = total + p * cap - loss - p * (unused weight)
+    single.sort()
+    if not p and room >= 0:
+        return total
+    limit = single[min(len(single) - 1, 9)][0] if single else 0
+    if not limit:
+        limit = p or 1
+    while 1:
+        halves = [(0, 0)], [(0, 0)]
+        side = 0
+        for items, a0 in zip(groups, base):
+            opts = [(a - a0, s) for a, s in group_options(items, w, gain, near, limit)]
+            if len(opts) > 1:
+                side = len(halves[0]) > len(halves[1])
+            halves[side][:] = [(x + a, y + s) for a, s in opts for x, y in halves[side] if y + s <= limit]
+        one, two = halves
+        full = 100
+        for s, a in single:
+            if s > limit:
+                break
+            if len(one) > len(two):
+                one, two = two, one
+            t = limit - s
+            one += [(x + a, y + s) for x, y in one if y <= t]
+            if len(one) > full:
+                one = thin(one, p)
+                full = 2 * len(one) + 100
+        one.sort()
+        keys = [x for x, _ in one]
+        low = []
+        m = None
+        for x, y in one:
+            y -= p * x
+            if m is None or y < m:
+                m = y
+            low.append(m)
+        best = None
+        for x, y in two:
+            k = bisect_right(keys, room - x)
+            if k:
+                y += low[k - 1] - p * x
+                if best is None or y < best:
+                    best = y
+        if best is not None:
+            best += p * room
+            if best <= limit:
+                return (total + p * cap - best) // q
+            limit = min(best, limit * 3)
+        else:
+            limit *= 3
+
+
+def main():
+    name = [x for x in os.listdir('/input') if x.endswith('.in')][0]
+    with open('/input/' + name, 'rb') as h:
+        data = h.read()
+    out = run(data)
+    with open('/output/' + name[:-3] + '.out', 'wb') as h:
+        h.write(out)
+    os._exit(0)
+
+
+def run(data):
+    t = list(map(int, data.split()))
+    q = 1
+    out = []
+    for _ in range(t[0]):
+        n, cap, m = t[q:q + 3]
+        q += 3
+        e = q + 2 * n
+        w = t[q:e:2]
+        v = t[q + 1:e:2]
+        q = e + 2 * m
+        out.append(answer(cap, w, v, list(zip(t[e:q:2], t[e + 1:q:2]))))
+    return b'%d\n' * len(out) % tuple(out)
+
+
+if __name__ == '__main__':
+    main()
