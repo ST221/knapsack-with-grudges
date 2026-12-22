@@ -139,50 +139,6 @@ def thin(states, p):
     return out
 
 
-def dive(trip, steps):
-    """Depth first, taking before leaving, under a fractional fill. Goes on where the last call
-    stopped; true once the whole tree is done, and then trip[0] is the answer."""
-    best, spare, row, stack = trip
-    n = len(row)
-    while stack and steps > 0:
-        i, room, got, ban = stack.pop()
-        while i < n:
-            steps -= 1
-            c = room
-            s = got + spare
-            for j in range(i, n):
-                a, g, b, t = row[j]
-                if not ban & b:
-                    if a <= c:
-                        c -= a
-                        s += g
-                    else:
-                        s += g * c // a
-                        break
-            else:
-                j = n
-            if s <= best:
-                break
-            # take the open items before the one that breaks the fill, leaving a branch behind at
-            # each; the bound holds until one of them bans a later item
-            for i in range(i, j):
-                a, g, b, t = row[i]
-                if not ban & b:
-                    stack.append((i + 1, room, got, ban))
-                    room -= a
-                    got += g
-                    if t & ~ban:
-                        ban |= t
-                        i += 1
-                        break
-            else:
-                i = j + 1
-            if got > best:
-                best = got
-    trip[0] = best
-    return not stack
-
-
 def match(base, single, limit, p, room, fuel):
     """Least loss over the choices that lose at most `limit` in each half (None if none fits), and
     whether all were listed: without fuel the lists stop growing."""
@@ -239,9 +195,15 @@ def match(base, single, limit, p, room, fuel):
     return best if best is None else best + p * room, whole
 
 
-def start(cap, w, v, near, order):
-    # ratios are ordered as floats: where those can tie wrongly, the bound gets one more
-    return [0, max(v) * max(w) >> 52 > 0, [(w[i], v[i], 1 << i, near[i]) for i in order], [(0, cap, 0, 0)]]
+def search():
+    """The depth-first search is in a file of its own: half the files never need it."""
+    if not extra:
+        with open(__file__[:-7] + 'search.py', 'rb', 0) as f:
+            exec(compile(f.read(), 'search.py', 'exec'), extra)
+    return extra['start'], extra['dive']
+
+
+extra = {}
 
 
 def answer(cap, w, v, pairs):
@@ -256,6 +218,7 @@ def answer(cap, w, v, pairs):
             pass
         # the lists take too long: turn to the depth-first search for a while
         if not trip:
+            start, dive = search()
             near = [0] * len(w)
             for a, b in pairs:
                 near[a] |= 1 << b
@@ -407,11 +370,11 @@ def by_lists(cap, w, v, pairs, plus, fuel):
 
 
 def main():
-    name = [x for x in os.listdir('/input') if x.endswith('.in')][0]
-    with open('/input/' + name, 'rb') as h:
+    name = os.listdir('/input')[0]
+    with open('/input/' + name, 'rb', 0) as h:
         data = h.read()
     out = run(data)
-    with open('/output/' + name[:-3] + '.out', 'wb') as h:
+    with open('/output/' + name[:-3] + '.out', 'wb', 0) as h:
         h.write(out)
     os._exit(0)
 
