@@ -100,6 +100,9 @@ def by_lists(cap, w, v, pairs, plus, fuel):
             near[a] |= 1 << b
             near[b] |= 1 << a
     if len(pairs) > 16:
+        if 2 * len(pairs) == n * (n - 1):
+            # every pair in conflict: one item at most
+            return max([0, fuel[1] - plus] + [b for a, b in zip(w, v) if a <= cap])
         ties = [x.bit_count() for x in near]
         top = max(ties)
         if top > 16:
