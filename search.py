@@ -48,3 +48,35 @@ def dive(trip, steps):
                 best = got
     trip[0] = best
     return not stack
+
+
+def line_up(items, near):
+    """Order a group so that few open items ever touch the finished ones, and number it anew."""
+    todo = 0
+    for i in items:
+        todo |= 1 << i
+    i = min(items, key=lambda j: near[j].bit_count())
+    edge = 0
+    order = []
+    while 1:
+        order.append(i)
+        todo &= ~(1 << i)
+        edge = (edge | near[i]) & todo
+        if not edge:
+            break
+        least = 999
+        new = edge
+        far = todo & ~edge
+        while new:
+            b = new & -new
+            new ^= b
+            j = b.bit_length() - 1
+            c = (near[j] & far).bit_count()
+            if c < least:
+                least = c
+                i = j
+    ties = []
+    for i in order:
+        t = near[i]
+        ties.append(sum([1 << k for k, j in enumerate(order) if t >> j & 1]))
+    return order, ties

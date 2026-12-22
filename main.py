@@ -6,41 +6,15 @@
 # inside it, which proves it. Lists that grow too long take turns with a depth-first search.
 import os
 from _bisect import bisect_right
+from _operator import truediv
 
 
 # `fuel` goes through all the list work: [work left, best value known, first try].
 
 
-def line_up(items, near):
-    """Order a group so that few open items ever touch the finished ones, and number it anew."""
-    todo = 0
-    for i in items:
-        todo |= 1 << i
-    i = min(items, key=lambda j: near[j].bit_count())
-    edge = 0
-    order = []
-    while 1:
-        order.append(i)
-        todo &= ~(1 << i)
-        edge = (edge | near[i]) & todo
-        if not edge:
-            break
-        least = 999
-        new = edge
-        far = todo & ~edge
-        while new:
-            b = new & -new
-            new ^= b
-            j = b.bit_length() - 1
-            c = (near[j] & far).bit_count()
-            if c < least:
-                least = c
-                i = j
-    ties = []
-    for i in order:
-        t = near[i]
-        ties.append(sum([1 << k for k, j in enumerate(order) if t >> j & 1]))
-    return order, ties
+def number(items, near):
+    """Number a group anew: its items, and the ties of each as bits."""
+    return items, [sum([1 << k for k, j in enumerate(items) if near[i] >> j & 1]) for i in items]
 
 
 def ideal(mask, gain, ties, memo, fuel):
@@ -64,33 +38,9 @@ def ideal(mask, gain, ties, memo, fuel):
     return s
 
 
-def group_start(w, gain, ties, fuel):
-    """Best gain of a group, the weight of one set that has it, and what the search needs again."""
-    good = 0
-    for i, g in enumerate(gain):
-        if g > 0:
-            good |= 1 << i
-    memo = {0: 0}
-    best = ideal(good, gain, ties, memo, fuel) if good else 0
-    weight = 0
-    m = good
-    while m:
-        b = m & -m
-        i = b.bit_length() - 1
-        rest = m ^ b
-        t = rest & ~ties[i]
-        if t not in memo:
-            ideal(t, gain, ties, memo, fuel)
-        if gain[i] + memo[t] == memo[m]:
-            weight += w[i]
-            m = t
-        else:
-            m = rest
-    return best, weight, good, memo
-
-
-def group_options(w, gain, ties, best, good, memo, limit, p, fuel):
+def group_options(w, gain, ties, good, memo, limit, p, fuel):
     """Conflict-free sets of one group: (weight, loss) for each losing at most `limit`."""
+    best = memo[good]
     floor = best - limit
     states = [(0, 0, 0)]
     left = (1 << len(w)) - 1
@@ -145,7 +95,7 @@ def match(base, single, limit, p, room, fuel):
     whole = True
     halves = [(0, 0)], [(0, 0)]
     side = 0
-    for a0, group in base:
+    for group in base:
         if type(group) is list:
             opts = [(a, s) for s, a in group if s <= limit]
         else:
@@ -156,8 +106,8 @@ def match(base, single, limit, p, room, fuel):
         fuel[0] -= size
         if size > 1000 and fuel[0] < 0:
             whole = False
-            continue
-        part = [(x + a - a0, y + s) for a, s in opts for x, y in halves[side] if y + s <= limit]
+            opts = [min(opts, key=lambda t: t[1])]  # the ideal set of the group only
+        part = [(x + a, y + s) for a, s in opts for x, y in halves[side] if y + s <= limit]
         if len(part) > 200:
             part = thin(part, p)
         halves[side][:] = part
@@ -239,8 +189,9 @@ def by_lists(cap, w, v, pairs, plus, fuel):
     fuel[0] -= 12 * (n + len(pairs))
     if fuel[0] < 0:
         raise OverflowError
+    ratio = list(map(truediv, v, w))
+    near = [0] * n
     if pairs:
-        near = [0] * n
         for a, b in pairs:
             if w[a] <= cap and w[b] <= cap:
                 near[a] |= 1 << b
@@ -262,52 +213,45 @@ def by_lists(cap, w, v, pairs, plus, fuel):
             w = w[:]
             w[i] = cap + 1
             return max(taken, by_lists(cap, w, v, rest, plus, fuel))
-        order = sorted([i for i in range(n) if w[i] <= cap], key=lambda i: -v[i] / w[i])
-        room = cap
-        ban = 0
-        p = 0
-        q = 1
-        for i in order:
-            if not ban >> i & 1:
-                room -= w[i]
-                if room < 0:
-                    p = v[i]
-                    q = w[i]
-                    break
-                ban |= near[i]
-        groups = []
+    order = sorted([i for i in range(n) if w[i] <= cap], key=ratio.__getitem__, reverse=True)
+    room = cap
+    ban = 0
+    p = 0
+    q = 1
+    for i in order:
+        if not ban >> i & 1:
+            room -= w[i]
+            if room < 0:
+                p = v[i]
+                q = w[i]
+                break
+            ban |= near[i]
+    groups = []
+    free = order
+    if pairs:
         free = []
         seen = 0
         for i in order:
             if not near[i]:
                 free.append(i)
             elif not seen >> i & 1:
-                new = 1 << i
-                part = 0
-                items = []
-                while new:
-                    b = new & -new
-                    part |= b
-                    j = b.bit_length() - 1
-                    items.append(j)
-                    new = (new | near[j]) & ~part
+                items = [i]
+                part = 1 << i
+                for j in items:  # grows as neighbours turn up
+                    new = near[j] & ~part
+                    part |= new
+                    while new:
+                        b = new & -new
+                        new ^= b
+                        items.append(b.bit_length() - 1)
                 seen |= part
                 fuel[0] -= 4 * len(items)
                 if len(items) > 30 and fuel[2] or fuel[0] < 0:
                     raise OverflowError
-                groups.append(items if len(items) < 10 else line_up(items, near))
-    else:
-        free = sorted([i for i in range(n) if w[i] <= cap], key=lambda i: -v[i] / w[i])
-        room = cap
-        p = 0
-        q = 1
-        for i in free:
-            room -= w[i]
-            if room < 0:
-                p = v[i]
-                q = w[i]
-                break
-        groups = []
+                if len(items) > 9:
+                    # over 30 items the search has run before, so its file is there
+                    items = (number if len(items) < 31 else extra['line_up'])(items, near)
+                groups.append(items)
     gain = [b * q - p * a for a, b in zip(w, v)]
     room = cap
     total = 0
@@ -332,22 +276,18 @@ def by_lists(cap, w, v, pairs, plus, fuel):
                 sets += [(x + a, y + g, ban | t) for x, y, ban in sets if not ban >> i & 1]
             g = max([y for x, y, ban in sets])
             sets = [(g - y, x) for x, y, ban in sets]
-            a = min(sets)[1]
-            room -= a
             total += g
-            base.append((a, sets))
+            base.append(sets)
             continue
         line, ties = group
         weights = [w[i] for i in line]
         gains = [gain[i] for i in line]
-        g, a, good, memo = group_start(weights, gains, ties, fuel)
-        room -= a
-        total += g
-        base.append((a, (weights, gains, ties, g, good, memo)))
+        good = sum([1 << i for i, g in enumerate(gains) if g > 0])
+        memo = {0: 0}
+        total += good and ideal(good, gains, ties, memo, fuel)
+        base.append((weights, gains, ties, good, memo))
     # value * q = total + p * cap - loss - p * (unused weight)
     single.sort()
-    if not p and room >= 0:
-        return total
     limit = single[min(len(single) - 1, 9)][0] if single else 0
     if not limit:
         limit = p or 1
