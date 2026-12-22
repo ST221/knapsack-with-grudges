@@ -83,7 +83,7 @@ def group_start(w, gain, ties):
     return best, weight, good, memo
 
 
-def group_options(w, gain, ties, best, good, memo, limit, p):
+def group_options(w, gain, ties, best, good, memo, limit, p, most):
     """Conflict-free sets of one group: (weight, loss) for each losing at most `limit`."""
     floor = best - limit
     states = [(0, 0, 0)]
@@ -113,6 +113,8 @@ def group_options(w, gain, ties, best, good, memo, limit, p):
             for ban, weight, got in states:
                 kinds.setdefault(ban & left, []).append((weight, -got))
             states = [(ban, weight, -y) for ban, part in kinds.items() for weight, y in thin(part, p)]
+            if len(states) > most:
+                return None
             full = 60 + 2 * len(states)
     return [(weight, best - got) for ban, weight, got in states]
 
@@ -265,9 +267,9 @@ def answer(cap, w, v, pairs):
         else:
             single.append((-g, w[i]))
     base = []
-    for order, ties in groups:
-        weights = [w[i] for i in order]
-        gains = [gain[i] for i in order]
+    for line, ties in groups:
+        weights = [w[i] for i in line]
+        gains = [gain[i] for i in line]
         g, a, good, memo = group_start(weights, gains, ties)
         room -= a
         total += g
@@ -283,7 +285,15 @@ def answer(cap, w, v, pairs):
         halves = [(0, 0)], [(0, 0)]
         side = 0
         for a0, group in base:
-            opts = [(a - a0, s) for a, s in group_options(*group, limit, p)]
+            opts = group_options(*group, limit, p, 1500 if big else 1 << 60)
+            if opts is None:
+                # too many sets: give the depth-first search one fair try
+                big = 0
+                s = dive(cap, w, v, near, order, 60000)
+                if s is not None:
+                    return s
+                opts = group_options(*group, limit, p, 1 << 60)
+            opts = [(a - a0, s) for a, s in opts]
             if len(opts) > 1:
                 side = len(halves[0]) > len(halves[1])
             part = [(x + a, y + s) for a, s in opts for x, y in halves[side] if y + s <= limit]
