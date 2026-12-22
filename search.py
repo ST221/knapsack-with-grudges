@@ -27,6 +27,8 @@ def turns(cap, w, v, pairs, fuel):
 
 def hub(cap, w, v, pairs, plus, fuel, t, i):
     """Item i is tied to many others, t: answer without it, and with it but none of those."""
+    if fuel[2]:
+        raise OverflowError
     rest = [(a, b) for a, b in pairs if a != i and b != i]
     keep = [j for j in range(len(w)) if j != i and not t >> j & 1]
     place = {j: k for k, j in enumerate(keep)}
