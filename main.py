@@ -3,7 +3,7 @@
 # in each group of items tied by conflicts, the best conflict-free set) is the ideal choice; any other
 # choice loses something. The answer is found by listing the choices that lose at most a limit, from
 # both halves of the items, and matching them by weight; the limit grows until the best match is
-# inside it, which proves it.
+# inside it, which proves it. Lists that grow too long take turns with a depth-first search.
 import os
 from bisect import bisect_right
 
@@ -132,21 +132,16 @@ def thin(states, p):
     return out
 
 
-def dive(cap, w, v, near, order, steps):
-    """Depth first, taking before leaving, under a fractional fill; None after `steps` steps."""
-    row = [(w[i], v[i], 1 << i, near[i]) for i in order]
+def dive(trip, steps):
+    """Depth first, taking before leaving, under a fractional fill. Goes on where the last call
+    stopped; true once the whole tree is done, and then trip[0] is the answer."""
+    best, spare, row, stack = trip
     n = len(row)
-    best = 0
-    # ratios are ordered as floats: where those can tie wrongly, the bound gets one more
-    spare = max(v) * max(w) >> 52 > 0
-    stack = [(0, cap, 0, 0)]
-    while stack:
+    while stack and steps > 0:
         i, room, got, ban = stack.pop()
         # take items in order while they fit, leaving a branch behind at each
-        steps -= 1
-        if steps < 0:
-            return None
         while 1:
+            steps -= 1
             c = room
             s = got
             first = -1
@@ -166,8 +161,6 @@ def dive(cap, w, v, near, order, steps):
             if first < 0:
                 # the next open item does not fit: step over it
                 i = j + 1
-                if got > best:
-                    best = got
                 if i >= n:
                     break
                 continue
@@ -179,12 +172,73 @@ def dive(cap, w, v, near, order, steps):
             ban |= t
             if got > best:
                 best = got
-            steps -= 1
-    return best
+    trip[0] = best
+    return not stack
+
+
+def match(base, single, limit, p, room, most):
+    """Least loss over the choices that lose at most `limit` in each half (None if none fits), and
+    whether all were listed: a list that outgrows `most` stops there."""
+    whole = True
+    halves = [(0, 0)], [(0, 0)]
+    side = 0
+    for a0, group in base:
+        opts = group_options(*group, limit, p, most)
+        if opts is None:
+            whole = False
+            continue
+        if len(opts) > 1:
+            side = len(halves[0]) > len(halves[1])
+        if len(opts) * len(halves[side]) > 40 * most:
+            whole = False
+            continue
+        part = [(x + a - a0, y + s) for a, s in opts for x, y in halves[side] if y + s <= limit]
+        if len(part) > 200:
+            part = thin(part, p)
+            if len(part) > most:
+                whole = False
+        halves[side][:] = part
+    one, two = halves
+    full = 100
+    for s, a in single:
+        if s > limit or not whole:
+            break
+        if len(one) > len(two):
+            one, two = two, one
+        t = limit - s
+        one += [(x + a, y + s) for x, y in one if y <= t]
+        if len(one) > full:
+            one = thin(one, p)
+            if len(one) > most:
+                whole = False
+            full = 2 * len(one) + 100
+    one.sort()
+    keys = [x for x, _ in one]
+    low = []
+    m = None
+    for x, y in one:
+        y -= p * x
+        if m is None or y < m:
+            m = y
+        low.append(m)
+    best = None
+    for x, y in two:
+        k = bisect_right(keys, room - x)
+        if k:
+            y += low[k - 1] - p * x
+            if best is None or y < best:
+                best = y
+    return best if best is None else best + p * room, whole
+
+
+def start(cap, w, v, near, order):
+    # ratios are ordered as floats: where those can tie wrongly, the bound gets one more
+    return [0, max(v) * max(w) >> 52 > 0, [(w[i], v[i], 1 << i, near[i]) for i in order], [(0, cap, 0, 0)]]
 
 
 def answer(cap, w, v, pairs):
     n = len(w)
+    trip = None
     if pairs:
         near = [0] * n
         for a, b in pairs:
@@ -221,7 +275,6 @@ def answer(cap, w, v, pairs):
         groups = []
         free = []
         seen = 0
-        big = 20
         for i in order:
             if not near[i]:
                 free.append(i)
@@ -237,13 +290,13 @@ def answer(cap, w, v, pairs):
                     new = (new | near[j]) & ~part
                 seen |= part
                 groups.append(line_up(items, near))
-                if len(items) > big:
-                    big = 400
-                    s = dive(cap, w, v, near, order, 4000)
-                    if s is not None:
-                        return s
+                if len(items) > 20 and not trip:
+                    trip = start(cap, w, v, near, order)
+                    if dive(trip, 4000):
+                        return trip[0]
     else:
-        free = sorted([i for i in range(n) if w[i] <= cap], key=lambda i: -v[i] / w[i])
+        order = free = sorted([i for i in range(n) if w[i] <= cap], key=lambda i: -v[i] / w[i])
+        near = [0] * n
         room = cap
         p = 0
         q = 1
@@ -281,66 +334,26 @@ def answer(cap, w, v, pairs):
     limit = single[min(len(single) - 1, 9)][0] if single else 0
     if not limit:
         limit = p or 1
+    top = total + p * cap
+    most = 500
+    steps = 4000
     while 1:
-        halves = [(0, 0)], [(0, 0)]
-        side = 0
-        for a0, group in base:
-            opts = group_options(*group, limit, p, 1500 if big else 1 << 60)
-            if opts is None:
-                # too many sets: give the depth-first search one fair try
-                big = 0
-                s = dive(cap, w, v, near, order, 60000)
-                if s is not None:
-                    return s
-                opts = group_options(*group, limit, p, 1 << 60)
-            opts = [(a - a0, s) for a, s in opts]
-            if len(opts) > 1:
-                side = len(halves[0]) > len(halves[1])
-            part = [(x + a, y + s) for a, s in opts for x, y in halves[side] if y + s <= limit]
-            if len(part) > 200:
-                part = thin(part, p)
-                if len(part) > 1500 and big:
-                    # the lists grow too long: give the depth-first search one fair try
-                    big = 0
-                    s = dive(cap, w, v, near, order, 30000)
-                    if s is not None:
-                        return s
-            halves[side][:] = part
-        one, two = halves
-        full = 100
-        for s, a in single:
-            if s > limit:
-                break
-            if len(one) > len(two):
-                one, two = two, one
-            t = limit - s
-            one += [(x + a, y + s) for x, y in one if y <= t]
-            if len(one) > full:
-                one = thin(one, p)
-                full = 2 * len(one) + 100
-        one.sort()
-        keys = [x for x, _ in one]
-        low = []
-        m = None
-        for x, y in one:
-            y -= p * x
-            if m is None or y < m:
-                m = y
-            low.append(m)
-        best = None
-        for x, y in two:
-            k = bisect_right(keys, room - x)
-            if k:
-                y += low[k - 1] - p * x
-                if best is None or y < best:
-                    best = y
-        if best is not None:
-            best += p * room
-            if best <= limit:
-                return (total + p * cap - best) // q
-            limit = min(best, limit * 3)
+        best, whole = match(base, single, limit, p, room, most)
+        if best is not None and (best < q or whole and best <= limit):
+            return (top - best) // q
+        if whole:
+            limit = limit * 3 if best is None else min(best, limit * 3)
         else:
-            limit *= 3
+            # the lists grow too long: turn to the depth-first search for a while
+            if not trip:
+                trip = start(cap, w, v, near, order)
+            if best is not None:
+                trip[0] = max(trip[0], (top - best) // q)
+            if dive(trip, steps):
+                return trip[0]
+            most *= 2
+            steps *= 4
+            limit = min(limit, top - trip[0] * q)
 
 
 def main():
