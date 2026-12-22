@@ -236,7 +236,7 @@ def answer(cap, w, v, pairs):
                 seen |= part
                 groups.append(line_up(items, near))
                 if len(items) > big:
-                    big = 999
+                    big = 400
                     s = dive(cap, w, v, near, order, 4000)
                     if s is not None:
                         return s
@@ -286,7 +286,16 @@ def answer(cap, w, v, pairs):
             opts = [(a - a0, s) for a, s in group_options(*group, limit, p)]
             if len(opts) > 1:
                 side = len(halves[0]) > len(halves[1])
-            halves[side][:] = [(x + a, y + s) for a, s in opts for x, y in halves[side] if y + s <= limit]
+            part = [(x + a, y + s) for a, s in opts for x, y in halves[side] if y + s <= limit]
+            if len(part) > 200:
+                part = thin(part, p)
+                if len(part) > 1500 and big:
+                    # the lists grow too long: give the depth-first search one fair try
+                    big = 0
+                    s = dive(cap, w, v, near, order, 30000)
+                    if s is not None:
+                        return s
+            halves[side][:] = part
         one, two = halves
         full = 100
         for s, a in single:
