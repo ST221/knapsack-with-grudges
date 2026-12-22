@@ -7,7 +7,6 @@
 # choices, so it is left out first, and most conflicts go with it. Lists that grow too long take
 # turns with a depth-first search.
 import os
-from _bisect import bisect_right
 from _operator import truediv
 
 
@@ -27,55 +26,10 @@ def thin(states, p):
     return out
 
 
-def match(base, single, limit, p, room, fuel):
-    """Least loss over the choices that lose at most `limit` in each half (huge if none fits), and
-    whether all were listed: without fuel the lists stop growing."""
-    whole = True
-    one = [(0, 0)]
-    two = [(0, 0)]
-    for group in base:
-        if len(one) > len(two):
-            one, two = two, one
-        size = len(group) * len(one)
-        fuel[0] -= size
-        if size > 1000 and fuel[0] < 0:
-            whole = False
-            group = [min(group, key=lambda t: t[1])]  # the ideal set of the group only
-        one = [(x + a, y + s) for a, s in group for x, y in one if y + s <= limit]
-        if len(one) > 200:
-            one = thin(one, p)
-    full = 100
-    # large losses first: the lists stay short for longest
-    for s, a in reversed(single):
-        if len(one) > len(two):
-            one, two = two, one
-        t = limit - s
-        one += [(x + a, y + s) for x, y in one if y <= t]
-        if len(one) > full:
-            fuel[0] -= 4 * len(one)
-            one = thin(one, p)
-            if fuel[0] < 0:
-                whole = False
-                break
-            full = 2 * len(one) + 100
-    one = thin(one, p)
-    keys = [x for x, _ in one]
-    best = 1e99
-    for x, y in two:
-        k = bisect_right(keys, room - x)
-        if k:
-            a, s = one[k - 1]
-            y += s + p * (room - x - a)
-            if y < best:
-                best = y
-    return best, whole
-
-
 def rare(name):
     """A function of search.py, which is read only when an instance needs it."""
     if name not in globals():
-        with open(__file__[:-7] + 'search.py', 'rb', 0) as f:
-            exec(f.read(), globals())
+        exec(open(__file__[:-7] + 'search.py', 'rb', 0).read(), globals())
     return globals()[name]
 
 
@@ -208,12 +162,51 @@ def by_lists(cap, w, v, pairs, plus, fuel):
         if most < 0:
             return fuel[1] - plus
         limit = min(limit, most)
-        best, whole = match(base, single, limit, p, room, fuel)
+        # least loss over the choices that lose at most limit in each half
+        one = [(0, 0)]
+        two = [(0, 0)]
+        for group in base:
+            if len(one) > len(two):
+                one, two = two, one
+            fuel[0] -= len(group) * len(one)
+            if fuel[0] < 0:
+                raise OverflowError
+            one = [(x + a, y + s) for a, s in group for x, y in one if y + s <= limit]
+            if len(one) > 200:
+                one = thin(one, p)
+        full = 100
+        # large losses first: the lists stay short for longest
+        for s, a in reversed(single):
+            if len(one) > len(two):
+                one, two = two, one
+            t = limit - s
+            one += [(x + a, y + s) for x, y in one if y <= t]
+            if len(one) > full:
+                fuel[0] -= 4 * len(one)
+                one = thin(one, p)
+                if fuel[0] < 0:
+                    break  # not all are listed: the best match may still be the answer
+                full = 2 * len(one) + 100
+        one = thin(one, p)
+        # both lists by weight, one from its heavy end: the best partner only moves up
+        one.append((1e99, 0))
+        two.sort(reverse=True)
+        best = 1e99
+        k = 0
+        for x, y in two:
+            x = room - x
+            while one[k][0] <= x:
+                k += 1
+            if k:
+                a, s = one[k - 1]
+                y += s + p * (x - a)
+                if y < best:
+                    best = y
         good = round(top - best)
-        if best < .9 or whole and best < limit + .9:
+        if best < .9 or fuel[0] >= 0 and best < limit + .9:
             return good
         fuel[1] = max(fuel[1], plus + good)
-        if not whole:
+        if fuel[0] < 0:
             raise OverflowError
         if limit == most:
             return fuel[1] - plus
