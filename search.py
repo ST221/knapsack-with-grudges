@@ -36,7 +36,7 @@ def hub(cap, w, v, pairs, plus, fuel):
     near = masks(len(w), [(a, b) for a, b in pairs if w[a] <= cap and w[b] <= cap])
     t = max(near, key=int.bit_count, default=0)
     if t.bit_count() < 17:
-        return by_lists(cap, w, v, pairs, plus, fuel)  # charges for the pairs itself
+        return by_lists(cap, w, v, pairs, plus, fuel)
     fuel[0] -= 12 * (len(w) + len(pairs))
     if fuel[0] < 0:
         raise OverflowError

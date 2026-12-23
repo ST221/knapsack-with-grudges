@@ -28,12 +28,6 @@ def thin(states, p):
 def by_lists(cap, w, v, pairs, plus, fuel):
     """The answer, or fuel[1] - plus when that is no less; `plus` is the value taken before."""
     n = len(w)
-    fuel[0] -= 12 * (n + len(pairs))
-    if fuel[0] < 0:
-        raise OverflowError
-    if 2 * len(pairs) == n * (n - 1):
-        # every pair in conflict: one item at most
-        return max([0, fuel[1] - plus] + [b for a, b in zip(w, v) if a <= cap])
     # for every item the items it is tied to, as bits
     bans = [0] * n
     for a, b in pairs:
@@ -67,7 +61,6 @@ def by_lists(cap, w, v, pairs, plus, fuel):
     # first limit: the 11th smallest loss among the items next to the break
     small = sorted([abs(gain[i]) for i in order[p and max(k - 12, 0):k + 12]])[:11]
     limit = small and small[-1] or p or 1
-    last = False
     while 1:
         # an item that loses more than the limit by itself is in no set that loses less: without
         # those, most ties are gone
@@ -77,69 +70,65 @@ def by_lists(cap, w, v, pairs, plus, fuel):
         # least loss over the choices that lose at most limit in each half
         one = [(0, 0)]
         two = [(0, 0)]
-        alive = [(a, b) for a, b in pairs if gain[a] >= low and gain[b] >= low]
-        near = [0] * n
-        for a, b in alive:
-            near[a] |= 1 << b
-            near[b] |= 1 << a
-        seen = 0
-        for i, _ in alive:
-            if not seen >> i & 1:
-                items = [i]
-                part = 1 << i
-                for j in items:  # grows as neighbours turn up
-                    new = near[j] & ~part
-                    part |= new
-                    while new:
-                        b = new & -new
-                        new ^= b
-                        items.append(b.bit_length() - 1)
-                seen |= part
-                fuel[0] -= 4 * len(items)
-                if len(items) > 30 and fuel[2] or fuel[0] < 0:
+        # the items still tied to another, as bits
+        tie = 0
+        for a, b in pairs:
+            if gain[a] >= low and gain[b] >= low:
+                tie |= 1 << a | 1 << b
+        todo = tie
+        while todo:
+            i = todo.bit_length() - 1
+            items = [i]
+            todo ^= 1 << i
+            for j in items:  # grows as neighbours turn up
+                new = bans[j] & todo
+                todo ^= new
+                while new:
+                    b = new & -new
+                    new ^= b
+                    items.append(b.bit_length() - 1)
+            if len(items) > 30 and fuel[2]:
+                raise OverflowError
+            # all conflict-free sets of the group, gaining items first; a set goes when even all
+            # gains to come leave it more than `limit` behind the best. Weights count from the best
+            sets = [(0, 0, 0)]
+            items.sort(key=gain.__getitem__, reverse=True)
+            rest = sum([gain[i] for i in items if gain[i] > 0])
+            for i in items:
+                a = w[i]
+                g = gain[i]
+                t = bans[i]
+                if g > 0:
+                    rest -= g
+                sets += [(y + g, x + a, ban | t) for y, x, ban in sets if not ban >> i & 1]
+                if len(sets) > 16:
+                    t = max(sets)[0] - rest - limit - .1  # .1 for rounding
+                    sets = [one for one in sets if one[0] >= t]
+                    if len(sets) > 1000:
+                        break
+            else:
+                g, a, t = max(sets)
+                sets = [(x - a, g - y) for y, x, ban in sets if g - y <= limit]
+                room -= a
+                if len(sets) > 4:
+                    sets = thin(sets, p)
+            if len(sets) > 1000:
+                # not there yet: NameError, and the caller reads search.py
+                g, sets = tied(items, w, gain, bans, p, fuel)
+                sets = sets(limit)
+            total += g
+            if sets != [(0, 0)]:  # the one set left may be lighter than the best counted
+                if len(one) > len(two):
+                    one, two = two, one
+                fuel[0] -= len(sets) * len(one)
+                if fuel[0] < 0:
                     raise OverflowError
-                # all conflict-free sets of the group, gaining items first; a set goes when even all
-                # gains to come leave it more than `limit` behind the best. Weights count from the best
-                sets = [(0, 0, 0)]
-                items.sort(key=gain.__getitem__, reverse=True)
-                rest = sum([gain[i] for i in items if gain[i] > 0])
-                for i in items:
-                    a = w[i]
-                    g = gain[i]
-                    t = near[i]
-                    if g > 0:
-                        rest -= g
-                    sets += [(y + g, x + a, ban | t) for y, x, ban in sets if not ban >> i & 1]
-                    if len(sets) > 16:
-                        t = max(sets)[0] - rest - limit - .1  # .1 for rounding
-                        sets = [one for one in sets if one[0] >= t]
-                        if len(sets) > 1000:
-                            break
-                else:
-                    fuel[0] -= len(sets)
-                    g, a, t = max(sets)
-                    sets = [(x - a, g - y) for y, x, ban in sets if g - y <= limit]
-                    room -= a
-                    if len(sets) > 4:
-                        sets = thin(sets, p)
-                if len(sets) > 1000:
-                    if 'tied' not in globals():
-                        exec(open(__file__[:-7] + 'search.py', 'rb', 0).read(), globals())
-                    g, sets = tied(items, w, gain, near, p, fuel)
-                    sets = sets(limit)
-                total += g
-                if sets != [(0, 0)]:  # the one set left may be lighter than the best counted
-                    if len(one) > len(two):
-                        one, two = two, one
-                    fuel[0] -= len(sets) * len(one)
-                    if fuel[0] < 0:
-                        raise OverflowError
-                    one = [(x + a, y + s) for a, s in sets for x, y in one if y + s <= limit]
-                    if len(one) > 200:
-                        one = thin(one, p)
+                one = [(x + a, y + s) for a, s in sets for x, y in one if y + s <= limit]
+                if len(one) > 200:
+                    one = thin(one, p)
         single = []
-        for g, a, t in zip(gain, w, near):
-            if g >= low and not t:
+        for g, a, t in zip(gain, w, bans):
+            if g >= low and not t & tie:
                 if g > 0:
                     room -= a
                     total += g
@@ -159,8 +148,7 @@ def by_lists(cap, w, v, pairs, plus, fuel):
         full = 100
         # large losses first: the lists stay short for longest
         for s, a in reversed(single):
-            if len(one) > len(two):
-                one, two = two, one
+            one, two = two, one
             t = limit - s
             one += [(x + a, y + s) for x, y in one if y <= t]
             if len(one) > full:
@@ -193,12 +181,9 @@ def by_lists(cap, w, v, pairs, plus, fuel):
         # the total is the same in every round, so a set better than the known one loses at most
         # `most` in the next round too, and lists up to there are enough
         most = top - fuel[1] + plus - .9
-        if last or limit >= most:
+        if limit >= most:
             return fuel[1] - plus
-        limit *= 2
-        last = limit >= most
-        if last:
-            limit = most
+        limit = min(2 * limit, most + .05)  # more than rounding can move `most`
 
 
 if __name__ == '__main__':
@@ -217,7 +202,7 @@ if __name__ == '__main__':
         fuel = [20000, 0, True]
         try:
             best = by_lists(cap, w, v, pairs, 0, fuel)
-        except OverflowError:
+        except (OverflowError, NameError):
             if 'turns' not in globals():
                 exec(open(__file__[:-7] + 'search.py', 'rb', 0).read())
             best = turns(cap, w, v, pairs, fuel)
