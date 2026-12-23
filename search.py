@@ -24,13 +24,13 @@ def turns(cap, w, v, pairs, fuel):
 def hub(cap, w, v, pairs, plus, fuel):
     """by_lists(), but an item tied to over 16 others is split off first: the answer without it, and
     with it but none of those."""
-    fuel[0] -= 12 * (len(w) + len(pairs))
-    if fuel[0] < 0:
-        raise OverflowError
     near = masks(len(w), [(a, b) for a, b in pairs if w[a] <= cap and w[b] <= cap])
     t = max(near, key=int.bit_count, default=0)
     if t.bit_count() < 17:
-        return by_lists(cap, w, v, pairs, plus, fuel)
+        return by_lists(cap, w, v, pairs, plus, fuel)  # charges for the pairs itself
+    fuel[0] -= 12 * (len(w) + len(pairs))
+    if fuel[0] < 0:
+        raise OverflowError
     i = near.index(t)
     rest = [(a, b) for a, b in pairs if a != i and b != i]
     keep = [j for j in range(len(w)) if j != i and not t >> j & 1]

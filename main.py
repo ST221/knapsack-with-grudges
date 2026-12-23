@@ -88,6 +88,7 @@ def by_lists(cap, w, v, pairs, plus, fuel):
     # first limit: the 11th smallest loss among the items next to the break
     small = sorted([abs(gain[i]) for i in order[p and max(k - 12, 0):k + 12]])[:11]
     limit = small and small[-1] or p or 1
+    last = False
     while 1:
         # an item that loses more than the limit by itself is in no set that loses less: without
         # those, most ties are gone
@@ -205,9 +206,15 @@ def by_lists(cap, w, v, pairs, plus, fuel):
         fuel[1] = max(fuel[1], plus + good)
         if fuel[0] < 0:
             raise OverflowError
-        if limit == most:
+        # the total is the same in every round, so a set better than the known one loses at most
+        # `most` in the next round too, and lists up to there are enough
+        most = top - fuel[1] + plus - .9
+        if last or limit >= most:
             return fuel[1] - plus
         limit *= 2
+        last = limit >= most
+        if last:
+            limit = most
 
 
 def main():
