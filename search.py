@@ -7,11 +7,7 @@ def turns(cap, w, v, pairs, fuel):
     """The lists take too long: the depth-first search and the lists take turns, each longer than the last."""
     size = 20000
     steps = 100
-    near = [0] * len(w)
-    for a, b in pairs:
-        near[a] |= 1 << b
-        near[b] |= 1 << a
-    trip = start(cap, w, v, near, sorted([i for i in range(len(w)) if w[i] <= cap], key=lambda i: -v[i] / w[i]))
+    trip = start(cap, w, v, masks(len(w), pairs), sorted([i for i in range(len(w)) if w[i] <= cap], key=lambda i: -v[i] / w[i]))
     while 1:
         trip[0] = max(trip[0], fuel[1])
         if dive(trip, steps):
@@ -20,24 +16,31 @@ def turns(cap, w, v, pairs, fuel):
         size *= 2
         fuel = [size, trip[0], False]
         try:
-            return by_lists(cap, w, v, pairs, 0, fuel)
+            return hub(cap, w, v, pairs, 0, fuel)
         except OverflowError:
             pass
 
 
-def hub(cap, w, v, pairs, plus, fuel, t, i):
-    """Item i is tied to many others, t: answer without it, and with it but none of those."""
-    if fuel[2]:
+def hub(cap, w, v, pairs, plus, fuel):
+    """by_lists(), but an item tied to over 16 others is split off first: the answer without it, and
+    with it but none of those."""
+    fuel[0] -= 12 * (len(w) + len(pairs))
+    if fuel[0] < 0:
         raise OverflowError
+    near = masks(len(w), [(a, b) for a, b in pairs if w[a] <= cap and w[b] <= cap])
+    t = max(near, key=int.bit_count, default=0)
+    if t.bit_count() < 17:
+        return by_lists(cap, w, v, pairs, plus, fuel)
+    i = near.index(t)
     rest = [(a, b) for a, b in pairs if a != i and b != i]
     keep = [j for j in range(len(w)) if j != i and not t >> j & 1]
     place = {j: k for k, j in enumerate(keep)}
-    taken = v[i] + by_lists(cap - w[i], [w[j] for j in keep], [v[j] for j in keep],
-                            [(place[a], place[b]) for a, b in rest if a in place and b in place], plus + v[i], fuel)
+    taken = v[i] + hub(cap - w[i], [w[j] for j in keep], [v[j] for j in keep],
+                       [(place[a], place[b]) for a, b in rest if a in place and b in place], plus + v[i], fuel)
     fuel[1] = max(fuel[1], plus + taken)
     w = w[:]
     w[i] = cap + 1
-    return max(taken, by_lists(cap, w, v, rest, plus, fuel))
+    return max(taken, hub(cap, w, v, rest, plus, fuel))
 
 
 def start(cap, w, v, near, order):
