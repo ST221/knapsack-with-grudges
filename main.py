@@ -7,7 +7,6 @@
 # choices, so it is left out first, and most conflicts go with it. Lists that grow too long take
 # turns with a depth-first search.
 import os
-from _operator import truediv
 
 
 # `fuel` goes through all the list work: [work left, best value known, first try].
@@ -26,30 +25,6 @@ def thin(states, p):
     return out
 
 
-def rare(name):
-    """A function of search.py, which is read only when an instance needs it."""
-    if name not in globals():
-        exec(open(__file__[:-7] + 'search.py', 'rb', 0).read(), globals())
-    return globals()[name]
-
-
-def masks(n, pairs):
-    """For every item the items it is tied to, as bits."""
-    near = [0] * n
-    for a, b in pairs:
-        near[a] |= 1 << b
-        near[b] |= 1 << a
-    return near
-
-
-def answer(cap, w, v, pairs):
-    fuel = [20000, 0, True]
-    try:
-        return by_lists(cap, w, v, pairs, 0, fuel)
-    except OverflowError:
-        return rare('turns')(cap, w, v, pairs, fuel)
-
-
 def by_lists(cap, w, v, pairs, plus, fuel):
     """The answer, or fuel[1] - plus when that is no less; `plus` is the value taken before."""
     n = len(w)
@@ -59,7 +34,11 @@ def by_lists(cap, w, v, pairs, plus, fuel):
     if 2 * len(pairs) == n * (n - 1):
         # every pair in conflict: one item at most
         return max([0, fuel[1] - plus] + [b for a, b in zip(w, v) if a <= cap])
-    bans = masks(n, pairs)
+    # for every item the items it is tied to, as bits
+    bans = [0] * n
+    for a, b in pairs:
+        bans[a] |= 1 << b
+        bans[b] |= 1 << a
     order = range(n)
     if len(pairs) > n - 2 or max(w) > cap:
         # items that are too heavy, or tied to every other (alone, or not at all), are made so bad
@@ -72,7 +51,7 @@ def by_lists(cap, w, v, pairs, plus, fuel):
                 fuel[1] = max(fuel[1], plus + v[i])
                 v[i] = -1e30
         order = [i for i in order if v[i] > 0]
-    ratio = list(map(truediv, v, w))
+    ratio = [b / a for a, b in zip(w, v)]
     order = sorted(order, key=ratio.__getitem__, reverse=True)
     # the price: that of the item that breaks a fill in this order
     ban = p = k = 0
@@ -99,7 +78,10 @@ def by_lists(cap, w, v, pairs, plus, fuel):
         one = [(0, 0)]
         two = [(0, 0)]
         alive = [(a, b) for a, b in pairs if gain[a] >= low and gain[b] >= low]
-        near = masks(n, alive)
+        near = [0] * n
+        for a, b in alive:
+            near[a] |= 1 << b
+            near[b] |= 1 << a
         seen = 0
         for i, _ in alive:
             if not seen >> i & 1:
@@ -141,7 +123,9 @@ def by_lists(cap, w, v, pairs, plus, fuel):
                     if len(sets) > 4:
                         sets = thin(sets, p)
                 if len(sets) > 1000:
-                    g, sets = rare('tied')(items, w, gain, near, p, fuel)
+                    if 'tied' not in globals():
+                        exec(open(__file__[:-7] + 'search.py', 'rb', 0).read(), globals())
+                    g, sets = tied(items, w, gain, near, p, fuel)
                     sets = sets(limit)
                 total += g
                 if sets != [(0, 0)]:  # the one set left may be lighter than the best counted
@@ -217,15 +201,9 @@ def by_lists(cap, w, v, pairs, plus, fuel):
             limit = most
 
 
-def main():
+if __name__ == '__main__':
     name = os.listdir('/input')[0]
-    out = run(open('/input/' + name, 'rb', 0).read())
-    open('/output/' + name[:-3] + '.out', 'wb', 0).write(out)
-    os._exit(0)
-
-
-def run(data):
-    t = list(map(int, data.split()))
+    t = list(map(int, open('/input/' + name, 'rb', 0).read().split()))
     q = 1
     out = []
     for _ in range(t[0]):
@@ -235,9 +213,14 @@ def run(data):
         w = t[q:e:2]
         v = t[q + 1:e:2]
         q = e + 2 * m
-        out.append(answer(cap, w, v, list(zip(t[e:q:2], t[e + 1:q:2]))))
-    return b'%d\n' * len(out) % tuple(out)
-
-
-if __name__ == '__main__':
-    main()
+        pairs = list(zip(t[e:q:2], t[e + 1:q:2]))
+        fuel = [20000, 0, True]
+        try:
+            best = by_lists(cap, w, v, pairs, 0, fuel)
+        except OverflowError:
+            if 'turns' not in globals():
+                exec(open(__file__[:-7] + 'search.py', 'rb', 0).read())
+            best = turns(cap, w, v, pairs, fuel)
+        out.append(best)
+    open('/output/' + name[:-3] + '.out', 'wb', 0).write(b'%d\n' * len(out) % tuple(out))
+    os._exit(0)

@@ -1,6 +1,15 @@
 # What few instances need: a depth-first search with a fractional bound, for lists that grow too long;
-# the split at an item tied to many others; and the listing of large groups. Runs in the namespace
-# of main.py.
+# the split at an item tied to many others; and the listing of large groups. main.py reads it when
+# the first such instance turns up, and it runs in the namespace of main.py.
+
+
+def masks(n, pairs):
+    """For every item the items it is tied to, as bits."""
+    near = [0] * n
+    for a, b in pairs:
+        near[a] |= 1 << b
+        near[b] |= 1 << a
+    return near
 
 
 def turns(cap, w, v, pairs, fuel):
