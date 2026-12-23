@@ -12,13 +12,16 @@ An exact solver for many 0/1 knapsack instances in which some pairs of items ref
 
 ## How it works
 
-- **A price for weight.** At a price per unit of weight every item gains or costs something. Taking every gain is the ideal choice, and every other choice loses a known amount.
-- **Conflicts stay local.** Items tied by conflicts form small groups. Each group lists its conflict-free sets that lose little, so the rest of the search never sees a conflict. An item that loses more than the current limit by itself cannot be in any better choice, so it is left out before the groups are formed, and most conflicts disappear with it. An item tied to many others is settled first, once taken and once left out.
-- **Few losses, two halves.** The choices that lose at most a limit are listed in two halves and matched by weight. If the best match loses no more than the limit, nothing outside the lists can beat it; otherwise the limit grows. The lists work on a budget. When it runs out, a depth-first search with a fractional bound takes a turn, and the two alternate until one of them proves the answer.
+- **A price for weight.** At a price per unit of weight every item gains or costs something. Taking every gain is the ideal choice. Any other choice is the ideal one plus changes, and every change loses a known amount.
+- **Conflicts stay local.** Items tied by conflicts form small groups, and each group is solved exactly at the price, so the ideal choice already respects every conflict. An item worth more than all its rivals together is taken at once, and an item that loses more than the current limit by itself is left out; most conflicts disappear with these two rules.
+- **One list, a guessed gap.** The changes are tried in order of loss per unit of weight. A state is dropped as soon as its loss, plus the least that the rest of the way to the capacity must cost, passes the gap. The first gap is a small guess. A choice found inside it is proved best; if there is none, the gap grows.
+- **A corrected price.** Where conflicts leave the first price far off, it is replaced by the slope between two known choices, one below the capacity and one above.
 
-`main.py` holds the lists. `search.py` holds the depth-first search, the split at an item tied to many others and the listing of large groups, and is read only when an instance needs it.
+Few instances make a list grow past 999 entries, mostly those whose values are nearly proportional to their weights. They go to `hard.py`, which is read only then: two half lists matched by weight take turns with a depth-first search until one of them proves the answer. The slowest shape known for `main.py` alone is several hundred items that all exclude each other, about 0.1 seconds.
 
-All arithmetic is on exact integers.
+`main.py` computes with floats. Its totals stay far below 2^53, values are whole numbers, and every comparison leaves a hundredth for rounding. `hard.py` decides on whole numbers.
+
+The program ends with `os._exit(0)` once the answer file is written, which skips the interpreter's own clean-up.
 
 ## Tests
 

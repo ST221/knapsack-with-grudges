@@ -1,212 +1,175 @@
 # Exact 0/1 knapsack with item conflicts, many instances a file.
-# At a price p per unit of weight every item has a gain v - p*w. Taking all gains above zero (and,
-# in each group of items tied by conflicts, the best conflict-free set) is the ideal choice; any other
-# choice loses something. The answer is found by listing the choices that lose at most a limit, from
-# both halves of the items, and matching them by weight; the limit grows until the best match is
-# inside it, which proves it. An item that loses more than the limit by itself is in none of those
-# choices, so it is left out first, and most conflicts go with it. Lists that grow too long take
-# turns with a depth-first search.
-import os
+#
+# At a price per unit of weight every item has a gain, value - price * weight. Taking every gain above
+# zero, and in each group of items tied by conflicts the best conflict-free set, is the ideal choice:
+# it is worth at least as much as any set of any weight. Every other choice is the ideal one plus
+# changes, and each change costs a loss of zero or more. The answer is the cheapest list of changes
+# that brings the weight down to the capacity.
+#
+# The changes are tried in order of loss per unit of weight. A state is (loss so far, weight over the
+# capacity). What is still to come costs at least t for every unit the weight is off, so a state
+# whose loss and distance already pass the gap is dropped. The gap is a small guess first: a set found
+# inside it is proved best, and if there is none the gap grows.
+#
+# The few instances whose lists grow too long go to hard.py, which is read only then.
+import posix as os
 
 
-# `fuel` goes through all the list work: [work left, best value known, first try].
+def solve(C, I, N, l=0, X=0, Y=0, F=1e99, E=0, H=9):
+    """The best value. I: items as (ratio, weight, value, number), best ratio first; N: number -> its rivals.
 
+    X, Y: weight and value of a set within the capacity C; F, E: the same for one over it. The price is
+    corrected to the slope between them, at most H times.
+    """
+    # Short names, because compiling this file is a good part of a run:
+    # l price, h usual weight of an item, g limit of loss, e gap still open, z least loss of a set found;
+    # u value of the ideal set at the capacity, b its weight over the capacity; U, B the same for the
+    # taken items without rivals; Q room, G value, c number, k position of the fill, O ruled out;
+    # A changes, K items with rivals, T one group, S and R lists of sets or states, M items to come;
+    # r ratio, w weight, v value, i and j numbers, x gain or loss, t loss per unit of weight.
 
-def thin(states, p):
-    """Drop every state that is no lighter and no more valuable than another."""
-    states.sort()
-    out = []
-    m = 1e99
-    for t in states:
-        y = t[1] - p * t[0]
-        if y < m:
-            m = y - .5
-            out.append(t)
-    return out
-
-
-def by_lists(cap, w, v, pairs, plus, fuel):
-    """The answer, or fuel[1] - plus when that is no less; `plus` is the value taken before."""
-    n = len(w)
-    # for every item the items it is tied to, as bits
-    bans = [0] * n
-    for a, b in pairs:
-        bans[a] |= 1 << b
-        bans[b] |= 1 << a
-    order = range(n)
-    if len(pairs) > n - 2 or max(w) > cap:
-        # items that are too heavy, or tied to every other (alone, or not at all), are made so bad
-        # that they are always left out
-        v = v[:]
-        for i in order:
-            if w[i] > cap:
-                v[i] = -1e30
-            elif bans[i].bit_count() == n - 1:
-                fuel[1] = max(fuel[1], plus + v[i])
-                v[i] = -1e30
-        order = [i for i in order if v[i] > 0]
-    ratio = [b / a for a, b in zip(w, v)]
-    order = sorted(order, key=ratio.__getitem__, reverse=True)
-    # the price: that of the item that breaks a fill in this order
-    ban = p = k = 0
-    room = cap
-    for k, i in enumerate(order):
-        if not ban >> i & 1:
-            room -= w[i]
-            if room < 0:
-                p = ratio[i]
+    # Fill in order of ratio, passing over what is ruled out. Without a price the first item that
+    # does not fit sets it; with a price the fill stops there.
+    Q = 1e99 if l else C
+    B = -C  # weight over the capacity, and value, of the taken items without rivals
+    U = k = G = c = 0
+    q = l
+    O = set()
+    for r, w, v, i in I:
+        if i not in O:
+            if w > Q or r <= l:
+                q = l or r
                 break
-            ban |= bans[i]
-    gain = [b - p * a for a, b in zip(w, v)]
-    # first limit: the 11th smallest loss among the items next to the break
-    small = sorted([abs(gain[i]) for i in order[p and max(k - 12, 0):k + 12]])[:11]
-    limit = small and small[-1] or p or 1
-    while 1:
-        # an item that loses more than the limit by itself is in no set that loses less: without
-        # those, most ties are gone
-        room = cap
-        total = 0
-        low = -limit
-        # least loss over the choices that lose at most limit in each half
-        one = [(0, 0)]
-        two = [(0, 0)]
-        # the items still tied to another, as bits
-        tie = 0
-        for a, b in pairs:
-            if gain[a] >= low and gain[b] >= low:
-                tie |= 1 << a | 1 << b
-        todo = tie
-        while todo:
-            i = todo.bit_length() - 1
-            items = [i]
-            todo ^= 1 << i
-            for j in items:  # grows as neighbours turn up
-                new = bans[j] & todo
-                todo ^= new
-                while new:
-                    b = new & -new
-                    new ^= b
-                    items.append(b.bit_length() - 1)
-            if len(items) > 30 and fuel[2]:
-                raise OverflowError
-            # all conflict-free sets of the group, gaining items first; a set goes when even all
-            # gains to come leave it more than `limit` behind the best. Weights count from the best
-            sets = [(0, 0, 0)]
-            items.sort(key=gain.__getitem__, reverse=True)
-            rest = sum([gain[i] for i in items if gain[i] > 0])
-            for i in items:
-                a = w[i]
-                g = gain[i]
-                t = bans[i]
-                if g > 0:
-                    rest -= g
-                sets += [(y + g, x + a, ban | t) for y, x, ban in sets if not ban >> i & 1]
-                if len(sets) > 16:
-                    t = max(sets)[0] - rest - limit - .1  # .1 for rounding
-                    sets = [one for one in sets if one[0] >= t]
-                    if len(sets) > 1000:
-                        break
+            Q -= w
+            G += v
+            c += 1
+            if i in N:
+                O.update(N[i])
             else:
-                g, a, t = max(sets)
-                sets = [(x - a, g - y) for y, x, ban in sets if g - y <= limit]
-                room -= a
-                if len(sets) > 4:
-                    sets = thin(sets, p)
-            if len(sets) > 1000:
-                # not there yet: NameError, and the caller reads search.py
-                g, sets = tied(items, w, gain, bans, p, fuel)
-                sets = sets(limit)
-            total += g
-            if sets != [(0, 0)]:  # the one set left may be lighter than the best counted
-                if len(one) > len(two):
-                    one, two = two, one
-                fuel[0] -= len(sets) * len(one)
-                if fuel[0] < 0:
-                    raise OverflowError
-                one = [(x + a, y + s) for a, s in sets for x, y in one if y + s <= limit]
-                if len(one) > 200:
-                    one = thin(one, p)
-        single = []
-        for g, a, t in zip(gain, w, bans):
-            if g >= low and not t & tie:
-                if g > 0:
-                    room -= a
-                    total += g
-                    if g <= limit:
-                        single.append((g, -a))
-                else:
-                    single.append((-g, a))
-        single.sort()
-        # value = total + p * cap - loss - p * (unused weight)
-        top = total + p * cap
-        # values are whole numbers: a set better than the known one loses at least one unit less
-        # (.9 leaves room for rounding, which stays far below .05)
-        most = top - fuel[1] + plus - .9
-        if most < 0:
-            return fuel[1] - plus
-        limit = min(limit, most)
-        full = 100
-        # large losses first: the lists stay short for longest
-        for s, a in reversed(single):
-            if len(one) > len(two):
-                one, two = two, one
-            t = limit - s
-            one += [(x + a, y + s) for x, y in one if y <= t]
-            if len(one) > full:
-                fuel[0] -= 4 * len(one)
-                one = thin(one, p)
-                if fuel[0] < 0:
-                    break  # not all are listed: the best match may still be the answer
-                full = 2 * len(one) + 100
-        one = thin(one, p)
-        # both lists by weight, one from its heavy end: the best partner only moves up
-        one.append((1e99, 0))
-        two.sort(reverse=True)
-        best = 1e99
-        k = 0
-        for x, y in two:
-            x = room - x
-            while one[k][0] <= x:
-                k += 1
-            if k and y < best:
-                a, s = one[k - 1]
-                y += s + p * (x - a)
-                if y < best:
-                    best = y
-        good = round(top - best)
-        if best < .9 or fuel[0] >= 0 and best < limit + .9:
-            return good
-        fuel[1] = max(fuel[1], plus + good)
-        if fuel[0] < 0:
-            raise OverflowError
-        # the total is the same in every round, so a set better than the known one loses at most
-        # `most` in the next round too, and lists up to there are enough
-        most = top - fuel[1] + plus - .9
-        if limit >= most:
-            return fuel[1] - plus
-        limit = min(2 * limit, most + .05)  # more than rounding can move `most`
+                U += v
+                B += w
+        k += 1
+    if not l:
+        X = C - Q
+        Y = G
+    l = q
+    h = C / (c + 1)
+    g = 1 + 11 * l * h / (len(I) - k + c + 1)
+    z = 1e15  # smallest loss of a set found so far
+    while 1:
+        u = U - l * B
+        b = B
+        # changes: (loss per weight, group, loss, change of weight); first the items without rivals
+        A = [(r - l, i, (r - l) * w, -w) for r, w, v, i in I[:k] if v - l * w <= g and i not in N]
+        A += [(l - r, i, (l - r) * w, w) for r, w, v, i in I[k:] if l * w - v <= g and i not in N]
+        # an item with rivals that loses more than the limit by itself is in no set of interest
+        K = N and {i: (x, w) for r, w, v, i in I if i in N and (x := v - l * w) >= -g}
+        for i in [*K]:
+            if i in K:
+                x, w = K[i]
+                if x > g:
+                    for j in N[i]:
+                        if j in K:
+                            y = K[j][0]
+                            if y > 0:
+                                x -= y
+                if x > g:
+                    # worth more than all its rivals together, by over the limit: it is in
+                    u += K.pop(i)[0]
+                    b += w
+                    for j in N[i]:
+                        K.pop(j, 0)
+        while K:
+            # one group: its conflict-free sets as (gain, weight, items ruled out as bits)
+            T = [next(iter(K))]
+            S = [(0., 0., 0)]
+            M = -1  # bits of the items still to come
+            for i in T:  # grows as rivals turn up
+                x, w = K.pop(i)
+                n = 0
+                M ^= 1 << i
+                for j in N[i]:
+                    if j in K:
+                        n |= 1 << j
+                        if j not in T:
+                            T += j,
+                S += [(a + x, c + w, m | n) for a, c, m in S if not m >> i & 1]
+                if len(S) > 20:
+                    # of sets that rule out the same later items, none may trail the best by the limit
+                    P = {}
+                    S = [s for s in sorted(S, reverse=True) if s[0] >= P.setdefault(s[2] & M, s[0]) - g]
+                    assert len(S) < 999
+            x, w, _ = max(S)
+            u += x
+            b += w
+            S = [(x - a, c - w) for a, c, _ in S if c != w and x - a <= g]
+            if S:
+                t = min([a / abs(c) for a, c in S])
+            for a, c in S:
+                A += (t, i, a, c),
+        if H and abs(b) > 4 * h * (l > 0):
+            # The ideal set is far from the capacity: the price is off. Take the slope between the
+            # two nearest sets known on either side.
+            w = b + C
+            v = round(u + l * b)
+            if b > 0:
+                F = w
+                E = v
+            else:
+                X = w
+                Y = v
+            t = (E - Y) / (F - X)
+            if 0 < t != l:
+                return solve(C, I, N, t, X, Y, F, E, H - 1)
+        A.sort()
+        # the empty set, the ideal set and every single change that fit are first answers; values
+        # are whole numbers, so a better set loses at least one less (.99 leaves room for rounding)
+        z = min([z, u] + [a - l * (b + c) for _, i, a, c in A + [(0, 0, 0, 0)] if b + c <= 0])
+        e = min(g, z - .99)
+        S = [(0., b)]
+        R = p = []
+        for t, i, x, w in A:
+            if x <= e:
+                if t > l:
+                    t = l  # unused capacity costs no more than the price
+                if i != p:
+                    S = [s for s in S + R if s[0] + t * abs(s[1]) <= e]
+                    if not S:
+                        break
+                    assert len(S) < 999
+                    R = []
+                    p = i
+                for a, c in S:
+                    a += x
+                    c += w
+                    if c <= 0 and a - l * c < z:
+                        z = a - l * c
+                        e = min(e, z - .99)
+                    if a + t * abs(c) <= e:
+                        R.append((a, c))
+        if z < g + .9:
+            return round(u - z)
+        g = min(4 * g, z)
 
 
-if __name__ == '__main__':
-    name = os.listdir('/input')[0]
-    t = list(map(int, open('/input/' + name, 'rb', 0).read().split()))
-    q = 1
-    out = []
-    for _ in range(t[0]):
-        n, cap, m = t[q:q + 3]
-        q += 3
-        e = q + 2 * n
-        w = t[q:e:2]
-        v = t[q + 1:e:2]
-        q = e + 2 * m
-        pairs = list(zip(t[e:q:2], t[e + 1:q:2]))
-        fuel = [20000, 0, True]
-        try:
-            best = by_lists(cap, w, v, pairs, 0, fuel)
-        except (OverflowError, NameError):
-            if 'turns' not in globals():
-                exec(open(__file__[:-7] + 'search.py', 'rb', 0).read())
-            best = turns(cap, w, v, pairs, fuel)
-        out.append(best)
-    open('/output/' + name[:-3] + '.out', 'wb', 0).write(b'%d\n' * len(out) % tuple(out))
-    os._exit(0)
+name = os.listdir('/input')[0]
+# one stream of numbers, read as whole numbers or as floats, whichever is needed next
+numbers = iter(open('/input/' + name, 'rb').read().split())
+whole = map(int, numbers)
+real = map(float, numbers)
+out = ''
+next(whole)
+for n, cap, m in zip(whole, real, whole):
+    items = [(v / w, w, v, i) for i, w, v in zip(range(n), real, real) if w <= cap]
+    rivals = {}
+    for _, a, b in zip(range(m), whole, whole):
+        rivals.setdefault(a, []).append(b)
+        rivals.setdefault(b, []).append(a)
+    items.sort(reverse=True)
+    try:
+        out += f'{solve(cap, items, rivals)}\n'
+    except AssertionError:
+        exec(open(__file__[:-7] + 'hard.py').read())
+        out += f'{hard(cap, items, rivals)}\n'
+open('/output/' + name[:-2] + 'out', 'w').write(out)
+os._exit(0)
