@@ -148,7 +148,8 @@ def by_lists(cap, w, v, pairs, plus, fuel):
         full = 100
         # large losses first: the lists stay short for longest
         for s, a in reversed(single):
-            one, two = two, one
+            if len(one) > len(two):
+                one, two = two, one
             t = limit - s
             one += [(x + a, y + s) for x, y in one if y <= t]
             if len(one) > full:
